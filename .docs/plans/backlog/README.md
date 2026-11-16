@@ -8,6 +8,7 @@
 
 | 文档 | 主题 | 状态（2026-11-16 核对） |
 |------|------|------------------------|
+| [rebrand-plan.md](./rebrand-plan.md) | 去品牌化与代码层重命名（待定名称） | plan（未开始） |
 | [frontend_ui_duplication.md](./frontend_ui_duplication.md) | 前端基础组件重复清单与去重进度 | plan（进行中，`UiTag` 等已收敛） |
 | [agent_experience_improvements.md](./agent_experience_improvements.md) | Agent 运行体验反馈汇总与平台侧改造建议 | plan（建议稿，未逐条立项） |
 | [20260409_frontend_ws_state_refactor_plan.md](./20260409_frontend_ws_state_refactor_plan.md) | 前端 WebSocket 状态集中化改造 | plan（第三阶段部分完成） |

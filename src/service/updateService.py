@@ -12,7 +12,9 @@ from version import __version__
 
 logger = logging.getLogger(__name__)
 
-_GITHUB_RELEASES_URL = "https://api.github.com/repos/alexazhou/TogoSpace/releases/latest"
+# 更新检查的发布源：本 fork 自己的仓库。上游仓库不由本项目发布，
+# 对着上游检查会拿到与本仓无关的版本号，因此这里固定指向自有仓库。
+_GITHUB_RELEASES_URL = "https://api.github.com/repos/xcdmrCHP/chp-pi-ai/releases/latest"
 _CACHE_TTL_SECONDS = 12 * 60 * 60  # 12 hours
 
 _cached_result: dict[str, Any] | None = None
@@ -91,7 +93,7 @@ async def _fetch_github_release() -> dict[str, Any]:
             method="GET",
             headers={
                 "Accept": "application/vnd.github.v3+json",
-                "User-Agent": "TogoSpace-UpdateChecker",
+                "User-Agent": "chp-pi-ai-UpdateChecker",
             },
             request_timeout=10,
         )

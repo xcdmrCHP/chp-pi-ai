@@ -43,7 +43,29 @@
 **仓库结构**
 
 - 前端与后端同仓库维护，`frontend/` 是仓库内普通目录，前后端改动可以一起提交。
-- 本仓是上游 `alexazhou/TogoSpace` 的 fork；向 `origin` 提交前确认改动只属于本 fork 的维护范围。
+
+**分支策略**
+
+- `master` 只做上游镜像：不接受任何本仓自有改动，同步方式见下。
+- `chp/dev` 是本仓自有改动的唯一开发分支（文档重构、去品牌化、功能改动都在这里）。
+- 不往 `origin` 推送任何未经确认的内容；推送与发布都等用户明确要求。
+
+同步上游：
+
+```bash
+# upstream 指向原项目
+git fetch upstream
+git checkout master && git merge --ff-only upstream/master && git push origin master
+git checkout chp/dev && git merge master
+```
+
+`master` 上出现自有改动是错误状态：同步时会出现无意义的冲突，必须先把这些改动挪回 `chp/dev`。
+
+**发布渠道**
+
+- 更新检查、前端更新提示、发布手册的链接一律指向本仓自有仓库（`xcdmrCHP/chp-pi-ai`），不得指向上游发布页。
+- 不发布预构建镜像，Docker 镜像由使用者自行构建；CI 的镜像名从 `github.event.repository.name` 推导，不写死。
+- 代码层品牌改名（产品名、bundle id、环境变量前缀、用户数据目录）尚未开始，方案与风险见 `.docs/plans/backlog/rebrand-plan.md`。
 
 **冲突处理**
 

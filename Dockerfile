@@ -1,9 +1,12 @@
-# TogoSpace Dockerfile
+# chp-pi-ai Dockerfile
 # 基于 Ubuntu 24.04 LTS 构建
 #
 # 构建方式：
-#   1. docker build -t togospace:0.3.8 .
-#   2. docker run -d -p 7180:7180 -v togospace-storage:/storage togospace:0.3.8
+#   1. docker build -t chp-pi-ai:local .
+#   2. docker run -d -p 7180:7180 -v chp-pi-ai-data:/storage chp-pi-ai:local
+#
+# 注：TOGOSPACE_HOME / TOGOSPACE_RUN_ENV 等标识符仍是上游命名，
+# 改名会影响已有部署与数据目录，需与重命名方案一起改，见 .docs/plans/backlog/rebrand-plan.md。
 
 # ============================================
 # Stage 1: 构建前端
@@ -32,8 +35,8 @@ RUN npm run build
 # ============================================
 FROM ubuntu:24.04
 
-LABEL maintainer="TogoSpace Team"
-LABEL description="TogoSpace - Multi-Agent Chat Room Framework"
+LABEL maintainer="chp-pi-ai maintainers"
+LABEL description="chp-pi-ai - self-hosted multi-agent collaboration platform"
 
 # 设置环境变量
 ENV PYTHONUNBUFFERED=1 \

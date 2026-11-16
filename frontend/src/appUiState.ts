@@ -40,6 +40,10 @@ export const latestVersion = ref('');
 export const hasUpdate = ref(false);
 export const releaseUrl = ref('');
 
+// 更新检查失败或后端未返回 release_url 时的兜底链接：只指向本 fork 自己的仓库，
+// 避免把用户带到与本仓版本无关的上游发布页。
+export const FALLBACK_RELEASE_URL = 'https://github.com/xcdmrCHP/chp-pi-ai/releases';
+
 type ScheduleStateInput = 'stopped' | 'blocked' | 'running' | 'STOPPED' | 'BLOCKED' | 'RUNNING' | '';
 
 let nextGlobalToastId = 1;

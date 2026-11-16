@@ -4,7 +4,7 @@ import { computed, onMounted, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { useRoute, useRouter } from 'vue-router';
 import { backupDatabase, getAgents, getDeptTree, getTeamPresetExport } from '../api';
-import { showGlobalSuccessToast, showQuickInit, totalMessageCount, appVersion, autoCheckUpdate, hasUpdate, latestVersion } from '../appUiState';
+import { showGlobalSuccessToast, showQuickInit, totalMessageCount, appVersion, autoCheckUpdate, hasUpdate, latestVersion, FALLBACK_RELEASE_URL } from '../appUiState';
 import ModelsSettingsSection from '../components/settings/ModelsSettingsSection.vue';
 import RolesSettingsSection from '../components/settings/RolesSettingsSection.vue';
 import SkillsSettingsSection from '../components/settings/SkillsSettingsSection.vue';
@@ -343,12 +343,12 @@ watch(
           <div class="settings-eyebrow-group">
             <a
               v-if="appVersion && hasUpdate"
-              :href="'https://github.com/alexazhou/TogoSpace/releases'"
+              :href="FALLBACK_RELEASE_URL"
               target="_blank"
               rel="noopener"
               class="settings-version-badge settings-version-badge--has-update"
               :data-tooltip="t('settings.advanced.updateAvailable', { version: latestVersion })"
-              @click.prevent="openExternal('https://github.com/alexazhou/TogoSpace/releases')"
+              @click.prevent="openExternal(FALLBACK_RELEASE_URL)"
             >v{{ appVersion }}*</a>
             <span v-else-if="appVersion" class="settings-version-badge">v{{ appVersion }}</span>
             <p class="settings-eyebrow">Admin Console</p>

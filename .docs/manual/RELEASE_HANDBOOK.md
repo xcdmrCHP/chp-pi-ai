@@ -1,4 +1,4 @@
-# TogoSpace 版本发布手册
+# 版本发布手册
 
 > 状态：current（面向用户的操作手册）
 
@@ -97,7 +97,7 @@ gh release edit v0.1.12 --notes-file /tmp/v0.1.12-release-notes.md
 - Fixed issue A.
 - Improved behavior B.
 
-**Full Changelog**: https://github.com/alexazhou/TogoSpace/compare/v0.1.11...v0.1.12
+**Full Changelog**: https://github.com/xcdmrCHP/chp-pi-ai/compare/v0.1.11...v0.1.12
 ```
 
 Release Note 注意事项：

@@ -4,7 +4,7 @@ import { useI18n } from 'vue-i18n';
 import i18n from '../../i18n';
 import { setLanguage } from '../../api';
 import { clearToken } from '../../authStore';
-import { showTokenDialog } from '../../appUiState';
+import { showTokenDialog, FALLBACK_RELEASE_URL } from '../../appUiState';
 import { clearTeams } from '../../teamStore';
 import { clearRuntimeStore } from '../../realtime/runtimeStore';
 import LabeledSwitch from '../ui/LabeledSwitch.vue';
@@ -511,11 +511,11 @@ function closeLogoutConfirm(): void {
       </div>
       <a
         v-if="hasUpdate"
-        :href="releaseUrl || 'https://github.com/alexazhou/TogoSpace/releases'"
+        :href="releaseUrl || FALLBACK_RELEASE_URL"
         target="_blank"
         rel="noopener"
         class="update-pill"
-        @click.prevent="openExternal(releaseUrl || 'https://github.com/alexazhou/TogoSpace/releases')"
+        @click.prevent="openExternal(releaseUrl || FALLBACK_RELEASE_URL)"
       >
         <span class="update-pill__dot"></span>
         {{ t('topbar.updateAvailable', { version: latestVersion }) }}

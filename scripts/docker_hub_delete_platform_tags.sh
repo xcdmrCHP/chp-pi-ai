@@ -44,10 +44,13 @@ for tag in $tags; do
     *"ghcr.io"*) echo "skip ghcr.io: $tag"; continue ;;
   esac
   tagname="${tag#*:}"
+  # 镜像名从 tag 本身解析，避免脚本里写死仓库名（改名或 fork 后无需再维护）
+  imagerepo="${tag%:*}"
+  imagerepo="${imagerepo##*/}"
   for suffix in amd64 arm64; do
     code=$(curl -s -o /dev/null -w "%{http_code}" -X DELETE \
       -H "Authorization: JWT ${jwt}" \
-      "https://hub.docker.com/v2/repositories/${username}/togospace/tags/${tagname}-${suffix}/")
-    echo "delete ${username}/togospace:${tagname}-${suffix} -> HTTP ${code}"
+      "https://hub.docker.com/v2/repositories/${username}/${imagerepo}/tags/${tagname}-${suffix}/")
+    echo "delete ${username}/${imagerepo}:${tagname}-${suffix} -> HTTP ${code}"
   done
 done
