@@ -31,7 +31,7 @@
 
 ## 已知影响
 
-- 所有 `docs/...` 引用已改为 `.docs/...`，涉及 `README.md`、`README_EN.md`、`src/`、`tests/`、`tauri/`、`assets/migrate/` 注释等 39 个文件。
+- 所有 `docs/...` 引用已改为 `.docs/...`，涉及 `README.md`、`src/`、`tests/`、`tauri/`、`assets/migrate/` 注释等 39 个文件（`README_EN.md` 已在去品牌化时删除）。
 - `.dockerignore` 增加 `.docs/`，避免文档进入镜像构建上下文。
 - 文档内部相对链接经脚本校验：189 条相对链接全部可解析。
 - `CLAUDE.md` 作为示例文件出现在 `current/07_test/local_env_selfcheck.md` 的 git 演示段中，属历史示例，未改动。
