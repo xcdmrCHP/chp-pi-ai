@@ -2,7 +2,7 @@
 
 > 状态：current（当前实现事实；与代码不一致时以代码为准）
 
-本文档总结了 TogoSpace 项目中 HTTP Controller 的开发规范和最佳实践。
+本文档总结了 chp-pi-ai 项目中 HTTP Controller 的开发规范和最佳实践。
 
 ## 目录
 

@@ -18,7 +18,7 @@
 ## 2. 仓库结构
 
 ```text
-TogoSpace/
+chp-pi-ai/
 ├── .docs/                   # 项目知识（见 .docs/README.md）
 ├── src/                     # 后端
 │   ├── controller/          # HTTP / WebSocket 接口层
@@ -54,12 +54,12 @@ TogoSpace/
 ./scripts/stop_backend.sh
 ```
 
-默认端口 8180（Docker 镜像内为 7180，由 `TOGO_PORT` 指定）。
+默认端口 8180（Docker 镜像内为 7180，由 `CHP_PI_AI_PORT` 指定）。
 
 ### TUI 前端
 
 ```bash
-.venv/bin/python3 tui/tui_main.py [--base-url http://127.0.0.1:8180] [--config ~/.togo_agent/setting.json]
+.venv/bin/python3 tui/tui_main.py [--base-url http://127.0.0.1:8180] [--config ~/.chp-pi-ai/setting.json]
 ./scripts/start_tui.sh [--base-url ...] [--config ...]
 ./scripts/stop_tui.sh
 ```
@@ -80,9 +80,9 @@ cd tauri && npm install && npm run dev     # debug 构建直接跑 src/desktopEn
 python3 tauri/scripts/build_desktop.py [--arch arm64|x86_64] [--action ...]
 ```
 
-- 桌面后端由 `TOGOSPACE_DESKTOP=1` 标识：强制监听 `127.0.0.1`、强制开启 token 鉴权。
-- Rust 管理 `~/.togospace/desktop.json`（端口 + token），Python 管理 `setting.json`。
-- 桌面日志汇聚在 `~/.togospace/logs/desktop/desktop.log`；细节见 `tauri/README.md`。
+- 桌面后端由 `CHP_PI_AI_DESKTOP=1` 标识：强制监听 `127.0.0.1`、强制开启 token 鉴权。
+- Rust 管理 `~/.chp-pi-ai/desktop.json`（端口 + token），Python 管理 `setting.json`。
+- 桌面日志汇聚在 `~/.chp-pi-ai/logs/desktop/desktop.log`；细节见 `tauri/README.md`。
 
 ## 4. 测试
 
@@ -119,7 +119,7 @@ python3 tauri/scripts/build_desktop.py [--arch arm64|x86_64] [--action ...]
 
 | 运行模式 | STORAGE_ROOT |
 |----------|--------------|
-| 打包模式（PyInstaller frozen / Tauri 桌面） | `~/.togospace/` |
+| 打包模式（PyInstaller frozen / Tauri 桌面） | `~/.chp-pi-ai/` |
 | 开发模式（直接运行源码） | `repo/dev_storage_root/`（已忽略） |
 | Docker | 容器内 `/storage`，由环境变量 `STORAGE_ROOT` 指定（优先级最高） |
 
@@ -136,13 +136,30 @@ STORAGE_ROOT/
 
 `src/backend_main.py` 启动后会 `chdir` 到 `src/`，仓库内相对路径读取逻辑以此为基准。
 
-## 7. 配置读取
+## 7. 命名与环境变量（改名后）
+
+| 项 | 当前值 | 旧名（仍兼容读取） |
+|----|--------|------------------|
+| 产品名 | `chp-pi-ai` | `TogoSpace` |
+| 用户数据目录 | `~/.chp-pi-ai` | `~/.togospace`（新目录不存在时回退） |
+| 后端可执行文件 | `chp-pi-ai-backend` | `TogoSpace-backend` |
+| bundle identifier | `com.chp-pi-ai.desktop` | `com.togospace.desktop` |
+| 环境变量前缀 | `CHP_PI_AI_*` | `TOGOSPACE_*` |
+| Docker 端口变量 | `CHP_PI_AI_PORT` | `TOGO_PORT` |
+| 容器归属 label | `com.chp-pi-ai.container_record_id` | `com.togospace.container_record_id`（校验时一并认） |
+| stdout marker 前缀 | `[CHP-PI-AI] ` | `[TOGO] ` |
+| PyInstaller spec | `scripts/chp_pi_ai_desktop.spec` | `scripts/togo_desktop.spec` |
+
+兼容策略只在**读取侧**做（环境变量、数据目录、容器 label），写入侧一律用新名。
+旧数据目录不做自动搬迁：新目录不存在且旧目录存在时直接用旧目录，避免搬错难以恢复。
+
+## 8. 配置读取
 
 - preset（预置 RoleTemplate / Team）固定从 `assets/preset/` 读取，不可通过参数指定，随源码提交。
 - 运行配置默认读 `STORAGE_ROOT/setting.json`；`--config-dir <dir>` 可指定其他目录（目录下需有 `setting.json`）。
 - 配置项含义见 `.docs/current/05_llm/configuration.md`；用户视角的配置说明由后端自动同步到 `setting.README.md`。
 
-## 8. 双前端
+## 9. 双前端
 
 - `tui/`：仓库内原生终端前端，适合本地排障、终端观察与自动化操作。
 - `frontend/`：仓库内 Web 前端，面向浏览器场景，前后端同仓库维护。

@@ -4,7 +4,7 @@ from __future__ import annotations
 import uuid
 
 # 固定命名空间，一旦发布不可修改：修改后所有 agent 的历史 session id 都会变化。
-_SESSION_NAMESPACE = uuid.uuid5(uuid.NAMESPACE_URL, "togospace/agent-session")
+_SESSION_NAMESPACE = uuid.uuid5(uuid.NAMESPACE_URL, "chp-pi-ai/agent-session")
 
 
 def build_agent_session_id(agent_id: int, first_message_id: int) -> str:

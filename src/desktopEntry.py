@@ -22,12 +22,21 @@ from typing import Mapping, TextIO
 import backend_main
 from util import configUtil
 
-MARKER_PREFIX = "[TOGO] "
+MARKER_PREFIX = "[CHP-PI-AI] "
 
-DESKTOP_ENV_FLAG = "TOGOSPACE_DESKTOP"
-DESKTOP_ENV_PORT = "TOGOSPACE_DESKTOP_PORT"
-DESKTOP_ENV_TOKEN = "TOGOSPACE_DESKTOP_TOKEN"
-DESKTOP_ENV_PARENT_PID = "TOGOSPACE_PARENT_PID"
+DESKTOP_ENV_FLAG = "CHP_PI_AI_DESKTOP"
+DESKTOP_ENV_PORT = "CHP_PI_AI_DESKTOP_PORT"
+DESKTOP_ENV_TOKEN = "CHP_PI_AI_DESKTOP_TOKEN"
+DESKTOP_ENV_PARENT_PID = "CHP_PI_AI_PARENT_PID"
+
+# 改名前的外壳使用的变量名。Rust 侧已改用新名，这里保留旧名读取，
+# 以免新旧外壳/后端混合版本时直接启动失败。
+_LEGACY_ENV = {
+    DESKTOP_ENV_FLAG: "TOGOSPACE_DESKTOP",
+    DESKTOP_ENV_PORT: "TOGOSPACE_DESKTOP_PORT",
+    DESKTOP_ENV_TOKEN: "TOGOSPACE_DESKTOP_TOKEN",
+    DESKTOP_ENV_PARENT_PID: "TOGOSPACE_PARENT_PID",
+}
 
 DESKTOP_BIND_HOST = "127.0.0.1"
 
@@ -89,17 +98,26 @@ def emit_error(code: int, message: str) -> None:
 
 # ── 参数读取 ─────────────────────────────────────────────────────────────────
 
+def _env_value(values: Mapping[str, str], key: str) -> str | None:
+    """读环境变量：新名优先，缺失时回退旧名（改名兼容）。"""
+    value = values.get(key)
+    if value is not None:
+        return value
+    legacy = _LEGACY_ENV.get(key)
+    return values.get(legacy) if legacy else None
+
+
 def _read_desktop_params(env: Mapping[str, str] | None = None) -> DesktopParams:
     """从环境变量读取并校验桌面模式参数。"""
     values = os.environ if env is None else env
 
-    if values.get(DESKTOP_ENV_FLAG) != "1":
+    if _env_value(values, DESKTOP_ENV_FLAG) != "1":
         raise DesktopParamError(
             ERROR_INVALID_ENV,
             f"{DESKTOP_ENV_FLAG} 必须为 1（当前进程不是由桌面外壳拉起的）",
         )
 
-    raw_port = (values.get(DESKTOP_ENV_PORT) or "").strip()
+    raw_port = (_env_value(values, DESKTOP_ENV_PORT) or "").strip()
     try:
         port = int(raw_port)
     except ValueError as exc:
@@ -107,12 +125,12 @@ def _read_desktop_params(env: Mapping[str, str] | None = None) -> DesktopParams:
     if not 1 <= port <= 65535:
         raise DesktopParamError(ERROR_INVALID_ENV, f"{DESKTOP_ENV_PORT} 超出端口范围: {port}")
 
-    token = (values.get(DESKTOP_ENV_TOKEN) or "").strip()
+    token = (_env_value(values, DESKTOP_ENV_TOKEN) or "").strip()
     if not token:
         raise DesktopParamError(ERROR_INVALID_ENV, f"{DESKTOP_ENV_TOKEN} 不能为空")
 
     parent_pid: int | None = None
-    raw_parent_pid = (values.get(DESKTOP_ENV_PARENT_PID) or "").strip()
+    raw_parent_pid = (_env_value(values, DESKTOP_ENV_PARENT_PID) or "").strip()
     if raw_parent_pid:
         try:
             parent_pid = int(raw_parent_pid)

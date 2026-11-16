@@ -379,7 +379,7 @@
     "slogan": "团队口号",
     "responsibility": "团队职责",
     "namePlaceholder": "例如：alpha-delivery",
-    "workDirPlaceholder": "例如：~/.togospace/workspace/team_name（一般不需要填写）",
+    "workDirPlaceholder": "例如：~/.chp-pi-ai/workspace/team_name（一般不需要填写）",
     "sloganPlaceholder": "例如：硅基动力，优秀实力",
     "responsibilityPlaceholder": "例如：1. 负责核心业务开发 2. 提升系统可用性"
   },

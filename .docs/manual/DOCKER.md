@@ -49,7 +49,7 @@ cp /path/to/your/setting.json ~/chp-pi-ai-data/setting.json
 
 | 变量 | 说明 | 默认值 |
 |------|------|--------|
-| `TOGO_PORT` | 监听端口 | `7180` |
+| `CHP_PI_AI_PORT` | 监听端口 | `7180` |
 | `STORAGE_ROOT` | 运行数据目录 | `/storage` |
 | `TZ` | 时区 | `Asia/Shanghai` |
 

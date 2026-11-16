@@ -11,7 +11,7 @@
 2. **两个用例都会真的 create/start/rm 容器**。所以即便 `container_mount_denied`
    在别的机器上可复现，也不该让 `pytest tests` 的默认结果依赖「本机有没有 Docker /
    镜像拉没拉」。闸门与 `test_container_happy_path.py` 同口径：
-   `TOGOSPACE_TEST_DOCKER=1` 才跑。
+   `CHP_PI_AI_TEST_DOCKER=1` 才跑。
 
 > ⚠️ 历史教训（G1 期间踩过）：这两个用例一度用**无条件** `@pytest.mark.skip` 拦住。
 > 无条件 skip **不会**因为实现修好而自动解除——G1 落地那天它仍然是 skip，
@@ -80,19 +80,19 @@ _MOUNT_DENIED_SKIP = pytest.mark.skip(
 )
 
 # 真实 Docker e2e 闸门：**这两个用例会真的 create/start/rm 容器**，所以默认不跑。
-# 与 `test_container_happy_path.py` 同口径（`TOGOSPACE_TEST_DOCKER=1`）。
+# 与 `test_container_happy_path.py` 同口径（`CHP_PI_AI_TEST_DOCKER=1`）。
 #
 # G1 落地后 `_NO_BASH_SKIP` 必须摘掉（否则修好了也永远 skip），但摘掉后这两个用例
 # 就会在**默认口径**下真起容器 —— 那样 `pytest tests` 的默认结果会依赖本机有没有
 # Docker、镜像拉没拉，报数失去可比性。所以 skip 的**理由**从「实现没修」换成
 # 「这是真实 Docker 用例」，闸门形式从无条件 skip 换成可判定的 skipif。
-DOCKER_E2E_ENABLED = os.environ.get("TOGOSPACE_TEST_DOCKER") == "1"
+DOCKER_E2E_ENABLED = os.environ.get("CHP_PI_AI_TEST_DOCKER") == "1"
 
 _DOCKER_E2E_SKIP = pytest.mark.skipif(
     not DOCKER_E2E_ENABLED,
     reason=(
         "真实 Docker e2e：会 create/start/rm 真实容器（alpine:3.20 / distroless）。"
-        "需显式开闸 TOGOSPACE_TEST_DOCKER=1 才会运行"
+        "需显式开闸 CHP_PI_AI_TEST_DOCKER=1 才会运行"
     ),
 )
 

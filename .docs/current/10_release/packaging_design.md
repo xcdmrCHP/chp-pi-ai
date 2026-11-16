@@ -127,7 +127,7 @@ threading.Thread(target=run_backend, daemon=True).start()
 
 ### 首次启动行为
 
-若 `~/.togo_agent/setting.json` 不存在：
+若 `~/.chp-pi-ai/setting.json` 不存在：
 
 1. 自动创建默认配置文件（`SettingConfig` 默认值序列化写入）
 2. 托盘弹出系统通知，提示用户去编辑该文件配置 LLM 服务
@@ -165,7 +165,7 @@ pyinstaller --windowed --onedir \
 | `preset/` | 内嵌 bundle（只读） | role_templates / teams 预置内容，随版本发布 |
 | `src/prompts.py` | 内嵌 bundle（只读） | 系统 prompt 定义，随版本发布 |
 | `assets/frontend/` | 内嵌 bundle（只读） | Web 前端构建产物，由后端托管；打包前需手动从 `frontend/dist` 复制 |
-| `~/.togo_agent/` | 用户主目录（可写） | `setting.json` 等用户配置，已在用户目录，无需处理 |
+| `~/.chp-pi-ai/` | 用户主目录（可写） | `setting.json` 等用户配置，已在用户目录，无需处理 |
 
 ### 主要注意事项
 
@@ -192,20 +192,20 @@ pyinstaller --windowed --onedir \
 | 前端 | 打进 Tauri（`tauri://localhost`），运行时注入后端 URL + token |
 | 启动观测 | 后端 stdout marker（`READY` / `MIGRATION_START` / `MIGRATION_END` / `ERROR`） |
 | 生命周期 | Rust 持有 stdin；EOF 触发后端优雅停机，父进程被强杀也不会留下孤儿 |
-| 数据目录 | `~/.togospace`（`desktop.json` 由 Rust 管理，`setting.json` 由 Python 管理） |
-| 日志 | `~/.togospace/logs/desktop/desktop.log` 汇聚外壳 / 后端 stdio / 前端 console |
+| 数据目录 | `~/.chp-pi-ai`（`desktop.json` 由 Rust 管理，`setting.json` 由 Python 管理） |
+| 日志 | `~/.chp-pi-ai/logs/desktop/desktop.log` 汇聚外壳 / 后端 stdio / 前端 console |
 | 安全 | 桌面模式强制 `127.0.0.1` + token 鉴权；CORS / WS origin 白名单 |
 | 构建 | `python3 tauri/scripts/build_desktop.py`（前端/后端/app/签名/DMG/公证） |
 | CI | `.github/workflows/tauri.yml`：`v*` tag / 手动触发，双架构构建 DMG 并上传 artifact（不创建 Release） |
-| 产物 | `build/TogoSpace_<version>_<arch>.dmg` |
+| 产物 | `build/chp-pi-ai_<version>_<arch>.dmg` |
 
 详细流程见 `tauri/README.md`。
 
 ## 待讨论问题
 
 - [x] 后端运行方式：同进程多线程，主线程托盘 + 子线程 tornado
-- [x] config 目录：用户配置已在 `~/.togo_agent/`，天然可写，无需处理
-- [x] 端口冲突：报错提示用户去修改 `~/.togo_agent/setting.json` 中的端口配置
+- [x] config 目录：用户配置已在 `~/.chp-pi-ai/`，天然可写，无需处理
+- [x] 端口冲突：报错提示用户去修改 `~/.chp-pi-ai/setting.json` 中的端口配置
 - [x] 图标资源：临时生成占位图，存放于 `assets/`
 - [x] 版本号来源：`src/version.py` 中的 `__version__`
 - [x] Web 前端：由后端托管静态文件，构建产物放 `assets/frontend/`，打包时内嵌

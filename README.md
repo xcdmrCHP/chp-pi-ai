@@ -4,7 +4,7 @@
 
 后端 Python（Tornado + SQLite），Web 控制台 Vue 3，终端界面 Textual，桌面外壳 Tauri。全部运行在自己的机器或自己的服务器上，数据落本地 `STORAGE_ROOT`，不依赖任何托管服务。
 
-> `chp-pi-ai` 是当前的工作用名，代码层尚未重命名（`src/`、`tauri/`、环境变量、用户数据目录仍保留上游命名）。改名范围见 `.docs/plans/backlog/rebrand-plan.md`。
+> 名称 `chp-pi-ai` 为暂定名。产品名、bundle identifier、环境变量前缀、用户数据目录与构建产物名已统一改为该名；旧名（`TOGOSPACE_*` 环境变量、`~/.togospace` 数据目录、旧容器 label）在读取侧仍然兼容，详见 `.docs/current/development.md` §7。
 
 ---
 

@@ -2,5 +2,5 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 fn main() {
-    togospace_lib::run()
+    chp_pi_ai_lib::run()
 }

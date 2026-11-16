@@ -36,7 +36,7 @@ jobs:
 
       - name: Run real Docker e2e
         env:
-          TOGOSPACE_TEST_DOCKER: '1'
+          CHP_PI_AI_TEST_DOCKER: '1'
         run: |
           PYTHONPATH=src python -m pytest \
             tests/e2e/test_container_happy_path.py \
@@ -46,5 +46,5 @@ jobs:
         if: always()
         run: |
           docker ps -aq \
-            --filter "label=com.togospace.container_record_id" \
+            --filter "label=com.chp-pi-ai.container_record_id" \
             | xargs -r docker rm -f

@@ -10,23 +10,23 @@ import backend_main
 class TestDetectRunEnv:
     def test_source_by_default(self, monkeypatch):
         """没设任何环境变量时，运行环境默认按"源码方式"识别。"""
-        monkeypatch.delenv("TOGOSPACE_RUN_ENV", raising=False)
+        monkeypatch.delenv("CHP_PI_AI_RUN_ENV", raising=False)
         assert backend_main._detect_run_env() == "source"
 
     def test_docker_when_env_var_set(self, monkeypatch):
-        """设了 TOGOSPACE_RUN_ENV=docker 时，运行环境识别为 docker。"""
-        monkeypatch.setenv("TOGOSPACE_RUN_ENV", "docker")
+        """设了 CHP_PI_AI_RUN_ENV=docker 时，运行环境识别为 docker。"""
+        monkeypatch.setenv("CHP_PI_AI_RUN_ENV", "docker")
         assert backend_main._detect_run_env() == "docker"
 
     def test_mac_app_when_frozen(self, monkeypatch):
         """打包后的程序（sys.frozen=True）且没设环境变量时，运行环境识别为 mac 应用。"""
-        monkeypatch.delenv("TOGOSPACE_RUN_ENV", raising=False)
+        monkeypatch.delenv("CHP_PI_AI_RUN_ENV", raising=False)
         monkeypatch.setattr(backend_main.sys, "frozen", True, raising=False)
         assert backend_main._detect_run_env() == "mac_app"
 
     def test_docker_priority_over_frozen(self, monkeypatch):
         """环境变量和打包标记同时存在时，环境变量优先——识别为 docker 而不是 mac 应用。"""
-        monkeypatch.setenv("TOGOSPACE_RUN_ENV", "docker")
+        monkeypatch.setenv("CHP_PI_AI_RUN_ENV", "docker")
         monkeypatch.setattr(backend_main.sys, "frozen", True, raising=False)
         assert backend_main._detect_run_env() == "docker"
 

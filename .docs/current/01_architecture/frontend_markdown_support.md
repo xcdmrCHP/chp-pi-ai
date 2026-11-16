@@ -3,7 +3,7 @@
 > 状态：current（已落地）。渲染组件为 `frontend/src/components/ui/MarkdownContent.vue`。
 
 ## 1. 目标 (Objectives)
-为 TogoSpace 前端聊天界面提供完整的 Markdown 渲染能力，包括但不限于：
+为 chp-pi-ai 前端聊天界面提供完整的 Markdown 渲染能力，包括但不限于：
 *   **基础排版**：标题、加粗、斜体、列表、引用。
 *   **代码支持**：支持多语言代码高亮及代码块展示。
 *   **交互增强**：自动识别链接（Linkify）、任务列表支持。

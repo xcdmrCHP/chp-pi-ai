@@ -1,4 +1,4 @@
-# TogoSpace 桌面外壳（Tauri）
+# chp-pi-ai 桌面外壳（Tauri）
 
 Tauri v2（Rust）负责窗口、启动画面、托盘、子进程与日志汇聚；Python 后端由 PyInstaller
 以 **onedir** 形态打包，作为 bundle resources 放在 `Resources/backend/`。
@@ -39,7 +39,7 @@ npm run dev          # 启动 Vite(8181) + Tauri 窗口 + Python 后端（debug 
 ```
 
 debug 构建下后端命令为 `.venv/bin/python3 src/desktopEntry.py`；release 构建下为
-`Resources/backend/TogoSpace-backend`。
+`Resources/backend/chp-pi-ai-backend`。
 
 ## 构建
 
@@ -65,7 +65,7 @@ python3 tauri/scripts/build_desktop.py --arch x86_64
 - 签名/公证配置按字段优先读环境变量 `APPLE_ID` / `APPLE_PASSWORD` / `APPLE_TEAM_ID` /
   `APPLE_SIGNING_IDENTITY`，缺失时回退到 `scripts/build_config.json`
   （`apple_id` / `app_specific_password` / `team_id` / `signing_identity_hash`）。
-- 产物：`build/TogoSpace_<version>_<arch>.dmg`（根目录 `build/` 统一存放 PyInstaller 与 DMG 产物）。
+- 产物：`build/chp-pi-ai_<version>_<arch>.dmg`（根目录 `build/` 统一存放 PyInstaller 与 DMG 产物）。
 
 ### CI
 
@@ -81,10 +81,10 @@ python3 tauri/scripts/build_desktop.py --arch x86_64
 
 | 路径 | 内容 |
 |------|------|
-| `~/.togospace/setting.json` | 后端运行配置（Python 拥有） |
-| `~/.togospace/desktop.json` | 端口 + 访问 token（Rust 拥有，0600） |
-| `~/.togospace/logs/backend/` | 后端日志 |
-| `~/.togospace/logs/desktop/desktop.log` | 外壳 + 后端 stdio + 前端 console 汇聚日志 |
+| `~/.chp-pi-ai/setting.json` | 后端运行配置（Python 拥有） |
+| `~/.chp-pi-ai/desktop.json` | 端口 + 访问 token（Rust 拥有，0600） |
+| `~/.chp-pi-ai/logs/backend/` | 后端日志 |
+| `~/.chp-pi-ai/logs/desktop/desktop.log` | 外壳 + 后端 stdio + 前端 console 汇聚日志 |
 
 开发模式可用 `STORAGE_ROOT` 环境变量覆盖数据目录。
 
@@ -120,10 +120,10 @@ Rust 持有后端子进程的 stdin。退出时关闭 stdin → 后端读到 EOF
 - 账户 shell 为 `fish` / `nushell` 等非 POSIX shell 时跳过，依次尝试 `/bin/zsh`、`/bin/bash`、`/bin/sh`。
 - `PATH` 中的相对路径条目会被丢弃，只保留绝对路径；含空格路径正常保留；同一绝对路径重复出现时按首次出现保留，避免 sidecar 与 Agent 子进程拿到重复条目。
 - `tauri dev`（`debug_assertions`）默认跳过探测，以保留当前终端会话的临时 `PATH`；
-  设置 `TOGOSPACE_LOGIN_SHELL_PROBE=1` 可强制开启。`TOGOSPACE_LOGIN_SHELL_TIMEOUT_MS`
+  设置 `CHP_PI_AI_LOGIN_SHELL_PROBE=1` 可强制开启。`CHP_PI_AI_LOGIN_SHELL_TIMEOUT_MS`
   （500–30000）可调整总预算，仅用于终端排障。
 - Windows 不探测，行为与改动前一致。
-- 日志位于 `~/.togospace/logs/desktop/desktop.log`，关键字 `desktop login shell:`。
+- 日志位于 `~/.chp-pi-ai/logs/desktop/desktop.log`，关键字 `desktop login shell:`。
 
 ## 测试
 
@@ -139,9 +139,9 @@ cd frontend && npm run test:run
   `http://127.0.0.1:<port>` 时需要从托盘菜单「复制访问 Token」获取 token。
 - 从 Dock / Finder 启动时会读取登录 shell 的 `PATH` 并注入后端，Homebrew、nvm、pnpm 等安装的命令
   在 Agent 工具调用中可直接使用；只同步 `PATH`，其他环境变量不变。
-- 数据目录沿用 `~/.togospace`，老用户不需要迁移。
+- 数据目录沿用 `~/.chp-pi-ai`，老用户不需要迁移。
 - 关闭主窗口只是隐藏到托盘；`Cmd+Q`、托盘「退出」或启动画面「确认退出」才会停止后端。
-- 首次启动会生成 `~/.togospace/desktop.json`（权限 0600），删除后下次启动会重新生成端口与 token。
+- 首次启动会生成 `~/.chp-pi-ai/desktop.json`（权限 0600），删除后下次启动会重新生成端口与 token。
 
 ## 平台状态
 

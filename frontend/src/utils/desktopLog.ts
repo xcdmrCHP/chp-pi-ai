@@ -4,8 +4,8 @@
  *
  * 转发策略：
  * - warn / error / 全局异常始终转发，排查现场主要靠它们；
- * - log 默认不转发；启动时设置 TOGOSPACE_FRONTEND_DEBUG=1，或开发构建下设置
- *   localStorage['togospace.debug'] = '1' 后重新加载窗口开启；
+ * - log 默认不转发；启动时设置 CHP_PI_AI_FRONTEND_DEBUG=1，或开发构建下设置
+ *   localStorage['chp-pi-ai.debug'] = '1' 后重新加载窗口开启；
  * - 启动关键节点（[boot]）始终转发，不受开关影响；
  * - 单条消息截断到 4000 字符，避免超长堆栈刷屏。
  */
@@ -16,14 +16,14 @@ declare global {
   interface Window {
     /** Rust 通过 initialization_script 注入的运行时配置。 */
     tgconfig?: {
-      /** 设置 TOGOSPACE_FRONTEND_DEBUG=1 时为 true，运行期修改也会即时生效。 */
+      /** 设置 CHP_PI_AI_FRONTEND_DEBUG=1 时为 true，运行期修改也会即时生效。 */
       frontendDebug?: boolean;
     };
   }
 }
 
 /** 开发构建下临时打开 console.log 转发的 localStorage 开关。 */
-const DEBUG_FLAG_KEY = 'togospace.debug';
+const DEBUG_FLAG_KEY = 'chp-pi-ai.debug';
 
 /** 单条转发消息的最大长度。 */
 const MAX_MESSAGE_LENGTH = 4000;

@@ -3,7 +3,7 @@
 **这组用例会真的创建 / 启动 / 删除 Docker 容器**，因此默认**不跑**（整组 skip），
 必须显式开闸：
 
-    TOGOSPACE_TEST_DOCKER=1 python -m pytest tests/e2e/test_container_happy_path.py -q
+    CHP_PI_AI_TEST_DOCKER=1 python -m pytest tests/e2e/test_container_happy_path.py -q
 
 ## 为什么不塞进单测
 
@@ -49,13 +49,13 @@ from service.containerService.dockerCli import DockerCli, DockerCliError
 
 from container_db_schema import migrate_all
 
-DOCKER_E2E_ENABLED = os.environ.get("TOGOSPACE_TEST_DOCKER") == "1"
+DOCKER_E2E_ENABLED = os.environ.get("CHP_PI_AI_TEST_DOCKER") == "1"
 
 _DOCKER_SKIP = pytest.mark.skipif(
     not DOCKER_E2E_ENABLED,
     reason=(
         "真实 Docker e2e：会创建/启动/删除真实容器。"
-        "需显式开闸 TOGOSPACE_TEST_DOCKER=1 才会运行"
+        "需显式开闸 CHP_PI_AI_TEST_DOCKER=1 才会运行"
     ),
 )
 

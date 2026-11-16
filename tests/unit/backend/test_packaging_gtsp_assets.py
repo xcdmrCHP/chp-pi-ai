@@ -2,7 +2,7 @@
 
 **为什么这条要有单测**：容器功能在开发态读的是仓库 `assets/`，`get_gtsp_linux_binary_path()`
 一定能找到文件；但在打包态 `ASSETS_DIR` 指向 `_MEIPASS/assets`，产物是否在包里
-完全取决于 `scripts/togo_desktop.spec` 的 datas 与后续过滤规则。换句话说——
+完全取决于 `scripts/chp_pi_ai_desktop.spec` 的 datas 与后续过滤规则。换句话说——
 **开发态全绿、打包态整个功能不可用**，这是最容易漏的一类差异，而且只能靠构建才发现。
 
 历史：`56ddaede` 加 Tauri 桌面外壳时把 `gtsp-linux-*` 加进了排除表（那时还没有容器
@@ -27,7 +27,7 @@ import pytest
 import appPaths
 
 _REPO_ROOT = Path(__file__).resolve().parents[3]
-_SPEC_PATH = _REPO_ROOT / "scripts" / "togo_desktop.spec"
+_SPEC_PATH = _REPO_ROOT / "scripts" / "chp_pi_ai_desktop.spec"
 
 # 容器内注入所需的产物（§3.2 只列这两种架构）
 _REQUIRED_LINUX_GTSPS = ("gtsp-linux-amd64", "gtsp-linux-arm64")
@@ -46,7 +46,7 @@ def _read_exclude_patterns() -> list[str]:
         for target in node.targets:
             if isinstance(target, ast.Name) and target.id == "EXCLUDE_PATTERNS":
                 return list(ast.literal_eval(node.value))
-    raise AssertionError("togo_desktop.spec 里找不到 EXCLUDE_PATTERNS 赋值")
+    raise AssertionError("chp_pi_ai_desktop.spec 里找不到 EXCLUDE_PATTERNS 赋值")
 
 
 def _excluded(dest_path: str, src_path: str, patterns: list[str]) -> tuple[bool, str | None]:
@@ -282,9 +282,9 @@ def test_bundled_assets_keep_the_gtsp_subdirectory_layout():
 @pytest.fixture
 def frozen_paths(monkeypatch, tmp_path):
     """把 appPaths 切到"打包态"，并给一个可控的假 exe 目录。"""
-    exe_dir = tmp_path / "TogoSpace-backend"
+    exe_dir = tmp_path / "chp-pi-ai-backend"
     exe_dir.mkdir()
-    exe_path = exe_dir / "TogoSpace-backend"
+    exe_path = exe_dir / "chp-pi-ai-backend"
     exe_path.write_text("", encoding="utf-8")
 
     meipass = tmp_path / "_internal"

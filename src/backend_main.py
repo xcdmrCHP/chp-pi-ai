@@ -134,7 +134,8 @@ def _detect_run_env() -> str:
     """检测当前运行环境：docker / desktop / mac_app / source。"""
     if appPaths.IS_DESKTOP_MODE:
         return "desktop"
-    if os.environ.get("TOGOSPACE_RUN_ENV") == "docker":
+    # 旧镜像用的 TOGOSPACE_RUN_ENV 一并认，避免旧部署升级后失去 docker 专属分支
+    if os.environ.get("CHP_PI_AI_RUN_ENV") == "docker" or os.environ.get("TOGOSPACE_RUN_ENV") == "docker":
         return "docker"
     if getattr(sys, "frozen", False):
         return "mac_app"

@@ -99,7 +99,7 @@ def _run_python_migration(
     脚本必须提供 migrate(workspace_root) 函数，且不访问数据库（迁移跑在 ORM 绑定之前）。
     文件系统操作不在 SQL 事务内，脚本需自行保证幂等；失败时整次迁移中止、不记账。
     """
-    module_name = f"_togospace_migration_{migration_file.stem}"
+    module_name = f"_chp_pi_ai_migration_{migration_file.stem}"
     spec = importlib.util.spec_from_file_location(module_name, str(migration_file))
     if spec is None or spec.loader is None:
         raise ImportError(f"无法加载迁移脚本: {migration_file}")

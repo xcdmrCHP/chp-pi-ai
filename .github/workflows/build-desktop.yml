@@ -203,7 +203,7 @@ jobs:
     # 命令没报错，产物到底是哪个架构只有 file/lipo 能证明。所以在这里当场判。
     #
     # 判据：
-    #   1) 主二进制 + 内嵌后端 TogoSpace-backend + 其余全部 Mach-O（86 个 .so/.dylib 等）
+    #   1) 主二进制 + 内嵌后端 chp-pi-ai-backend + 其余全部 Mach-O（86 个 .so/.dylib 等）
     #      都要等于 TARGET_ARCH（beta2 实测每份 88 个 Mach-O）；
     #   2) assets/execute/gtsp/ 下按设计同时带 darwin-amd64 与 darwin-arm64 两份，
     #      两份 DMG 里逐字节相同 —— 这是既存现状，不算架构违例，但缺了说明打包漏资产。
@@ -230,7 +230,7 @@ jobs:
         [ -n "${APP}" ] || { echo "::error::DMG 内没有 .app"; exit 1; }
         EXE=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "${APP}/Contents/Info.plist")
         MAIN="${APP}/Contents/MacOS/${EXE}"
-        BACKEND="${APP}/Contents/Resources/backend/TogoSpace-backend"
+        BACKEND="${APP}/Contents/Resources/backend/chp-pi-ai-backend"
         MULTI="assets/execute/gtsp"
 
         fail=0
@@ -291,7 +291,7 @@ jobs:
         echo "--- 判据3 多平台资产 ---"
         # 必需：gtsp-linux-*。依据 src/appPaths.py:117 get_gtsp_linux_binary_path(arch)
         #   按【容器架构】而非宿主架构选产物，arm64 宿主也要能跑 amd64 容器；
-        #   scripts/togo_desktop.spec:90-91 注释亦明确不能误伤同目录的 gtsp-linux-*。
+        #   scripts/chp_pi_ai_desktop.spec:90-91 注释亦明确不能误伤同目录的 gtsp-linux-*。
         for n in gtsp-linux-amd64 gtsp-linux-arm64; do
           if [ -f "${APP}/Contents/Resources/backend/_internal/${MULTI}/${n}" ]; then
             echo "  ✅ 必需资产存在 ${n}"

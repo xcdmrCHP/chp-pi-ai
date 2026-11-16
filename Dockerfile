@@ -5,8 +5,8 @@
 #   1. docker build -t chp-pi-ai:local .
 #   2. docker run -d -p 7180:7180 -v chp-pi-ai-data:/storage chp-pi-ai:local
 #
-# 注：TOGOSPACE_HOME / TOGOSPACE_RUN_ENV 等标识符仍是上游命名，
-# 改名会影响已有部署与数据目录，需与重命名方案一起改，见 .docs/plans/backlog/rebrand-plan.md。
+# 注：后端仍兼容旧环境变量（TOGOSPACE_*、TOGO_PORT），
+# 但新部署请统一用 CHP_PI_AI_* 前缀。
 
 # ============================================
 # Stage 1: 构建前端
@@ -43,9 +43,9 @@ ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
     PIP_NO_CACHE_DIR=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1 \
-    TOGOSPACE_HOME=/opt/togospace \
+    CHP_PI_AI_HOME=/opt/chp-pi-ai \
     STORAGE_ROOT=/storage \
-    TOGOSPACE_RUN_ENV=docker
+    CHP_PI_AI_RUN_ENV=docker
 
 # 安装 Python、常用开发工具和运行依赖（含 GitHub CLI）
 RUN mkdir -p -m 755 /etc/apt/keyrings \
@@ -93,19 +93,19 @@ RUN pip3 install --break-system-packages \
     && rm -rf /root/.cache/pip
 
 # 创建应用目录和数据目录
-RUN mkdir -p ${TOGOSPACE_HOME} ${STORAGE_ROOT}
+RUN mkdir -p ${CHP_PI_AI_HOME} ${STORAGE_ROOT}
 
-WORKDIR ${TOGOSPACE_HOME}
+WORKDIR ${CHP_PI_AI_HOME}
 
 # 复制后端源代码
-COPY src/ ${TOGOSPACE_HOME}/src/
+COPY src/ ${CHP_PI_AI_HOME}/src/
 
 # 复制资源文件
-COPY assets/ ${TOGOSPACE_HOME}/assets/
-COPY requirements.txt ${TOGOSPACE_HOME}/requirements.txt
+COPY assets/ ${CHP_PI_AI_HOME}/assets/
+COPY requirements.txt ${CHP_PI_AI_HOME}/requirements.txt
 
 # 复制前端构建产物
-COPY --from=frontend-builder /build/frontend/dist ${TOGOSPACE_HOME}/assets/frontend
+COPY --from=frontend-builder /build/frontend/dist ${CHP_PI_AI_HOME}/assets/frontend
 
 # 创建 Python 虚拟环境并安装依赖
 RUN python3 -m venv .venv \
@@ -115,7 +115,7 @@ RUN python3 -m venv .venv \
 # 创建默认配置文件
 RUN mkdir -p ${STORAGE_ROOT} \
     && if [ ! -f ${STORAGE_ROOT}/setting.json ]; then \
-        cp ${TOGOSPACE_HOME}/assets/config_template.json ${STORAGE_ROOT}/setting.json; \
+        cp ${CHP_PI_AI_HOME}/assets/config_template.json ${STORAGE_ROOT}/setting.json; \
     fi
 
 # 暴露端口
@@ -125,8 +125,8 @@ EXPOSE 7180
 HEALTHCHECK --interval=30s --timeout=10s --start-period=5s --retries=3 \
     CMD curl -f http://localhost:7180/system/status.json || exit 1
 
-# 启动命令（可通过 TOGO_PORT 环境变量覆盖端口）
-ENV TOGO_PORT=7180
-WORKDIR ${TOGOSPACE_HOME}/src
+# 启动命令（可通过 CHP_PI_AI_PORT 环境变量覆盖端口）
+ENV CHP_PI_AI_PORT=7180
+WORKDIR ${CHP_PI_AI_HOME}/src
 ENTRYPOINT ["/usr/bin/tini", "--"]
-CMD ["/bin/sh", "-c", "exec ../.venv/bin/python3 backend_main.py --config-dir /storage --port ${TOGO_PORT} --ignore-pid"]
+CMD ["/bin/sh", "-c", "exec ../.venv/bin/python3 backend_main.py --config-dir /storage --port ${CHP_PI_AI_PORT} --ignore-pid"]

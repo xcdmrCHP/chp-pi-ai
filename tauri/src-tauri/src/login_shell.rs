@@ -57,8 +57,8 @@ mod unix {
 
     use crate::logger;
 
-    const TIMEOUT_ENV: &str = "TOGOSPACE_LOGIN_SHELL_TIMEOUT_MS";
-    const PROBE_ENV: &str = "TOGOSPACE_LOGIN_SHELL_PROBE";
+    const TIMEOUT_ENV: &str = "CHP_PI_AI_LOGIN_SHELL_TIMEOUT_MS";
+    const PROBE_ENV: &str = "CHP_PI_AI_LOGIN_SHELL_PROBE";
 
     const DEFAULT_TOTAL_BUDGET_MS: u64 = 5_000;
     const MIN_REMAINING_MS: u64 = 1_000;
@@ -70,8 +70,8 @@ mod unix {
     const SYSTEM_SHELLS: [&str; 3] = ["/bin/zsh", "/bin/bash", "/bin/sh"];
 
     /// 单条 `printf` 同时输出首尾定界符与 `$PATH`；拆成两次会扩大并发写 stdout 的插入窗口。
-    const PROBE_COMMAND: &str = "printf '\\0__TOGOSPACE_LOGIN_SHELL_PATH__\\0%s\\0__TOGOSPACE_LOGIN_SHELL_PATH__\\0' \"$PATH\"; exit";
-    const MARKER: &[u8] = b"\0__TOGOSPACE_LOGIN_SHELL_PATH__\0";
+    const PROBE_COMMAND: &str = "printf '\\0__CHP_PI_AI_LOGIN_SHELL_PATH__\\0%s\\0__CHP_PI_AI_LOGIN_SHELL_PATH__\\0' \"$PATH\"; exit";
+    const MARKER: &[u8] = b"\0__CHP_PI_AI_LOGIN_SHELL_PATH__\0";
 
     #[derive(Debug)]
     enum ProbeError {
@@ -116,7 +116,7 @@ mod unix {
         if !should_probe(probe_env.as_deref(), cfg!(debug_assertions)) {
             logger::log(
                 "shell",
-                "desktop login shell: probing skipped in dev build (set TOGOSPACE_LOGIN_SHELL_PROBE=1 to enable)",
+                "desktop login shell: probing skipped in dev build (set CHP_PI_AI_LOGIN_SHELL_PROBE=1 to enable)",
             );
             return None;
         }
@@ -843,7 +843,7 @@ mod unix {
             use std::os::unix::fs::PermissionsExt;
 
             let dir = std::env::temp_dir().join(format!(
-                "togospace-login-shell-test-{}-{}",
+                "chp-pi-ai-login-shell-test-{}-{}",
                 std::process::id(),
                 name
             ));
@@ -860,7 +860,7 @@ mod unix {
         fn probe_shell_extracts_custom_path() {
             let script = temp_script(
                 "success",
-                "#!/bin/sh\nprintf '\\0__TOGOSPACE_LOGIN_SHELL_PATH__\\0%s\\0__TOGOSPACE_LOGIN_SHELL_PATH__\\0' '/opt/homebrew/bin:/usr/bin'\nexit 0\n",
+                "#!/bin/sh\nprintf '\\0__CHP_PI_AI_LOGIN_SHELL_PATH__\\0%s\\0__CHP_PI_AI_LOGIN_SHELL_PATH__\\0' '/opt/homebrew/bin:/usr/bin'\nexit 0\n",
             );
 
             let result = probe_shell(&script, Duration::from_millis(5_000)).expect("probe success");
@@ -876,10 +876,10 @@ mod unix {
             let invalid = temp_script("invalid", "#!/bin/sh\nprintf '/usr/bin'\nexit 0\n");
             let good = temp_script(
                 "fallback",
-                "#!/bin/sh\nprintf '\\0__TOGOSPACE_LOGIN_SHELL_PATH__\\0%s\\0__TOGOSPACE_LOGIN_SHELL_PATH__\\0' '/usr/bin'\nexit 0\n",
+                "#!/bin/sh\nprintf '\\0__CHP_PI_AI_LOGIN_SHELL_PATH__\\0%s\\0__CHP_PI_AI_LOGIN_SHELL_PATH__\\0' '/usr/bin'\nexit 0\n",
             );
             let candidates = vec![
-                PathBuf::from("/nonexistent/togospace-login-shell"),
+                PathBuf::from("/nonexistent/chp-pi-ai-login-shell"),
                 nonzero,
                 invalid,
                 good,
@@ -893,8 +893,8 @@ mod unix {
         #[test]
         fn resolve_path_from_stops_when_remaining_budget_is_too_small() {
             let candidates = vec![
-                PathBuf::from("/nonexistent/togospace-login-shell-1"),
-                PathBuf::from("/nonexistent/togospace-login-shell-2"),
+                PathBuf::from("/nonexistent/chp-pi-ai-login-shell-1"),
+                PathBuf::from("/nonexistent/chp-pi-ai-login-shell-2"),
             ];
 
             let started = Instant::now();
@@ -928,7 +928,7 @@ mod unix {
         #[test]
         fn probe_shell_reports_spawn_error() {
             let err = probe_shell(
-                Path::new("/nonexistent/togospace-login-shell"),
+                Path::new("/nonexistent/chp-pi-ai-login-shell"),
                 Duration::from_millis(500),
             )
             .unwrap_err();
@@ -940,7 +940,7 @@ mod unix {
             // 后台子进程持有 stdout；探测必须在第二个定界符出现后立刻返回。
             let script = temp_script(
                 "detached-drain",
-                "#!/bin/sh\nprintf '\\0__TOGOSPACE_LOGIN_SHELL_PATH__\\0%s\\0__TOGOSPACE_LOGIN_SHELL_PATH__\\0' '/usr/bin'\nsleep 10 &\nexit 0\n",
+                "#!/bin/sh\nprintf '\\0__CHP_PI_AI_LOGIN_SHELL_PATH__\\0%s\\0__CHP_PI_AI_LOGIN_SHELL_PATH__\\0' '/usr/bin'\nsleep 10 &\nexit 0\n",
             );
 
             let started = Instant::now();

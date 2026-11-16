@@ -28,7 +28,7 @@ async function importDesktopLog(
   (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
   localStorage.clear();
   if (options.local) {
-    localStorage.setItem('togospace.debug', '1');
+    localStorage.setItem('chp-pi-ai.debug', '1');
   }
   if (options.injected) {
     window.tgconfig = { frontendDebug: true };

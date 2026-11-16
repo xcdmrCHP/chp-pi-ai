@@ -93,8 +93,8 @@ pub(crate) fn on_backend_ready(app: &tauri::AppHandle) {
     tray::refresh(app);
 }
 
-/// 前端调试日志开关：启动时带 `TOGOSPACE_FRONTEND_DEBUG=1` 即在页面脚本执行前注入标记。
-const FRONTEND_DEBUG_ENV: &str = "TOGOSPACE_FRONTEND_DEBUG";
+/// 前端调试日志开关：启动时带 `CHP_PI_AI_FRONTEND_DEBUG=1` 即在页面脚本执行前注入标记。
+const FRONTEND_DEBUG_ENV: &str = "CHP_PI_AI_FRONTEND_DEBUG";
 
 fn frontend_debug_enabled() -> bool {
     std::env::var(FRONTEND_DEBUG_ENV)
@@ -117,7 +117,7 @@ pub(crate) fn show_main_window(app: &tauri::AppHandle) {
 
     let mut builder =
         tauri::WebviewWindowBuilder::new(app, "main", tauri::WebviewUrl::App("index.html".into()))
-            .title("TogoSpace")
+            .title("chp-pi-ai")
             .inner_size(1280.0, 800.0)
             .min_inner_size(960.0, 600.0)
             .resizable(true);

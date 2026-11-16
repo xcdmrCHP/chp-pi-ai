@@ -1,16 +1,16 @@
 [package]
-name = "togospace"
+name = "chp-pi-ai"
 version = "0.5.1"
-description = "TogoSpace Desktop"
+description = "chp-pi-ai Desktop"
 authors = []
 edition = "2021"
 
 [lib]
-name = "togospace_lib"
+name = "chp_pi_ai_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [[bin]]
-name = "TogoSpace"
+name = "chp-pi-ai"
 path = "src/main.rs"
 
 [build-dependencies]

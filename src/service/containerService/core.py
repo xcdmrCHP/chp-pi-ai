@@ -30,6 +30,7 @@ from constants import (
     CONTAINER_GTSP_PATH,
     CONTAINER_INSPECT_TIMEOUT_SEC,
     CONTAINER_LABEL_RECORD_ID,
+    CONTAINER_LABEL_RECORD_ID_LEGACY,
     CONTAINER_LOG_DIR,
     CONTAINER_SELF_MOUNT_PATH,
     CONTAINER_SHARED_MOUNT_PATH,
@@ -845,10 +846,17 @@ async def _resolve_record_state(cli: DockerCli, record: GtAgentContainer) -> Con
 
 
 def _label_matches(inspect_data: dict, record_id: int) -> bool:
-    """校验容器的 `com.togospace.container_record_id` label 是否等于本记录 ID。"""
+    """校验容器的记录归属 label 是否等于本记录 ID。
+
+    同时认新、旧两个 label 键：宿主上改名前创建的容器仍带旧键，
+    只认新键会把它们当成外部容器而拒绝清理。
+    """
     config = inspect_data.get("Config") or {}
     labels = config.get("Labels") or {}
-    return str(labels.get(CONTAINER_LABEL_RECORD_ID, "")) == str(record_id)
+    for key in (CONTAINER_LABEL_RECORD_ID, CONTAINER_LABEL_RECORD_ID_LEGACY):
+        if str(labels.get(key, "")) == str(record_id):
+            return True
+    return False
 
 
 async def delete_container(

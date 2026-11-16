@@ -345,7 +345,7 @@
 - **启动状态机**：后端 stdout 行协议（`READY` / `MIGRATION_START` / `MIGRATION_END` / `ERROR`）驱动 splash → main 的窗口门控，15s 超时兜底
 - **生命周期**：父进程持有子进程 stdin，父进程退出或被强杀时后端读 EOF 自行优雅停机，无孤儿进程
 - **前端加载**：前端打进 Tauri，窗口走 `tauri://localhost`；运行时经 `invoke` 注入后端 URL 与 token
-- **数据目录**：沿用 `~/.togospace`，老用户零迁移；`desktop.json`（Rust 拥有）与 `setting.json`（Python 拥有）职责分离
+- **数据目录**：沿用 `~/.chp-pi-ai`，老用户零迁移；`desktop.json`（Rust 拥有）与 `setting.json`（Python 拥有）职责分离
 - **安全边界**：桌面模式强制 `bind_host=127.0.0.1` + 强制 token 鉴权；后端新增 CORS 与 WebSocket origin 白名单（`tauri://localhost`）
 
 ---
@@ -512,7 +512,7 @@
 ### 专项设计与功能方案
 
 - [2026-04-21 团队历史记录导入/导出](../design/2026-04-21-team-history-export-import/team_history_export_import_design.md)
-- [2026-04-25 TogoSpace 改名方案](../design/2026-04-25-togospace-rename/togospace_rename_plan.md)
+- [2026-04-25 改名方案（TogoAgent → TogoSpace，历史记录）](../design/2026-04-25-togospace-rename/togospace_rename_plan.md)
 - [2026-04-26 Agent Name 职责拆分设计](../design/2026-04-26-agent-name-split/agent_name_split_design.md)
 - [2026-04-26 roomService 重构记录](../design/2026-04-26-roomservice-split/roomservice_split_design.md)
 - [2026-05-11 Role 管理工具开发计划](../design/2026-05-11-role-management-tools/role_management_tools_plan.md)

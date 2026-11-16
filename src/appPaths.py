@@ -2,7 +2,7 @@
 运行时路径模块。
 
 引入 STORAGE_ROOT 统一管理所有可写目录：
-- 打包模式：~/.togospace
+- 打包模式：~/.chp-pi-ai
 - 开发模式：仓库根目录下的 dev_storage_root/
 
 静态资源（只读）在打包时指向 _MEIPASS，开发时指向仓库 assets/。
@@ -17,7 +17,23 @@ _IS_FROZEN = bool(getattr(sys, "frozen", False))
 _MEIPASS = str(getattr(sys, "_MEIPASS", ""))
 IS_DEV_MODE = not _IS_FROZEN
 # 由 Tauri 外壳拉起的后端进程：强制只监听 127.0.0.1 并开启 token 鉴权。
-IS_DESKTOP_MODE = os.environ.get("TOGOSPACE_DESKTOP") == "1"
+# 旧版外壳用 TOGOSPACE_DESKTOP，一并认，避免降级/混合版本时静默失去桌面安全约束。
+IS_DESKTOP_MODE = (
+    os.environ.get("CHP_PI_AI_DESKTOP") == "1"
+    or os.environ.get("TOGOSPACE_DESKTOP") == "1"
+)
+
+# 改名前的数据目录。新目录不存在时回退到旧目录，
+# 避免升级后看起来「数据全没了」（不做自动搬迁，搬错了更难恢复）。
+_LEGACY_HOME = os.path.expanduser("~/.togospace")
+_NEW_HOME = os.path.expanduser("~/.chp-pi-ai")
+
+
+def _resolve_packaged_home() -> str:
+    """选择打包模式下的用户数据目录：新目录优先，否则兼容旧目录。"""
+    if os.path.isdir(_NEW_HOME) or not os.path.isdir(_LEGACY_HOME):
+        return _NEW_HOME
+    return _LEGACY_HOME
 
 
 def _resolve_assets_dir() -> str:
@@ -50,7 +66,7 @@ CONFIG_DIR: str
 PRESET_DIR: str
 
 if _IS_FROZEN:
-    STORAGE_ROOT = os.path.expanduser("~/.togospace")
+    STORAGE_ROOT = _resolve_packaged_home()
 else:
     STORAGE_ROOT = os.path.abspath(os.path.join(_ROOT, "dev_storage_root"))
 ASSETS_DIR = _resolve_assets_dir()

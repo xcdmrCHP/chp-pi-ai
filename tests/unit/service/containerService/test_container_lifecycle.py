@@ -246,7 +246,7 @@ async def test_list_marks_missing_when_same_name_container_has_foreign_label(fak
     await _seed_record(container_name="agent-1-1")
     fake.set(
         "inspect",
-        stdout=_inspect_json(status="running", labels={"com.togospace.container_record_id": "999"}),
+        stdout=_inspect_json(status="running", labels={"com.chp-pi-ai.container_record_id": "999"}),
     )
 
     infos = await core.list_agent_containers(1)
@@ -355,7 +355,7 @@ async def test_list_keeps_label_check_when_caller_says_available(fake, monkeypat
     await _seed_record(container_name="agent-1-1")
     fake.set(
         "inspect",
-        stdout=_inspect_json(status="running", labels={"com.togospace.container_record_id": "999"}),
+        stdout=_inspect_json(status="running", labels={"com.chp-pi-ai.container_record_id": "999"}),
     )
 
     infos = await core.list_agent_containers(1, docker_available=True)

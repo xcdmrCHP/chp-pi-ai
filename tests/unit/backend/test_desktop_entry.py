@@ -17,33 +17,33 @@ class TestReadDesktopParams:
     def test_invalid_port(self):
         with pytest.raises(desktopEntry.DesktopParamError):
             desktopEntry._read_desktop_params({
-                "TOGOSPACE_DESKTOP": "1",
-                "TOGOSPACE_DESKTOP_PORT": "abc",
-                "TOGOSPACE_DESKTOP_TOKEN": "token",
+                "CHP_PI_AI_DESKTOP": "1",
+                "CHP_PI_AI_DESKTOP_PORT": "abc",
+                "CHP_PI_AI_DESKTOP_TOKEN": "token",
             })
 
     def test_port_out_of_range(self):
         with pytest.raises(desktopEntry.DesktopParamError):
             desktopEntry._read_desktop_params({
-                "TOGOSPACE_DESKTOP": "1",
-                "TOGOSPACE_DESKTOP_PORT": "70000",
-                "TOGOSPACE_DESKTOP_TOKEN": "token",
+                "CHP_PI_AI_DESKTOP": "1",
+                "CHP_PI_AI_DESKTOP_PORT": "70000",
+                "CHP_PI_AI_DESKTOP_TOKEN": "token",
             })
 
     def test_empty_token(self):
         with pytest.raises(desktopEntry.DesktopParamError):
             desktopEntry._read_desktop_params({
-                "TOGOSPACE_DESKTOP": "1",
-                "TOGOSPACE_DESKTOP_PORT": "8180",
-                "TOGOSPACE_DESKTOP_TOKEN": "   ",
+                "CHP_PI_AI_DESKTOP": "1",
+                "CHP_PI_AI_DESKTOP_PORT": "8180",
+                "CHP_PI_AI_DESKTOP_TOKEN": "   ",
             })
 
     def test_valid_params(self):
         params = desktopEntry._read_desktop_params({
-            "TOGOSPACE_DESKTOP": "1",
-            "TOGOSPACE_DESKTOP_PORT": "18180",
-            "TOGOSPACE_DESKTOP_TOKEN": "secret",
-            "TOGOSPACE_PARENT_PID": "123",
+            "CHP_PI_AI_DESKTOP": "1",
+            "CHP_PI_AI_DESKTOP_PORT": "18180",
+            "CHP_PI_AI_DESKTOP_TOKEN": "secret",
+            "CHP_PI_AI_PARENT_PID": "123",
         })
         assert params.port == 18180
         assert params.token == "secret"
@@ -51,10 +51,10 @@ class TestReadDesktopParams:
 
     def test_invalid_parent_pid_ignored(self):
         params = desktopEntry._read_desktop_params({
-            "TOGOSPACE_DESKTOP": "1",
-            "TOGOSPACE_DESKTOP_PORT": "8180",
-            "TOGOSPACE_DESKTOP_TOKEN": "secret",
-            "TOGOSPACE_PARENT_PID": "not-a-pid",
+            "CHP_PI_AI_DESKTOP": "1",
+            "CHP_PI_AI_DESKTOP_PORT": "8180",
+            "CHP_PI_AI_DESKTOP_TOKEN": "secret",
+            "CHP_PI_AI_PARENT_PID": "not-a-pid",
         })
         assert params.parent_pid is None
 
@@ -62,20 +62,20 @@ class TestReadDesktopParams:
 class TestMarkers:
     def test_ready_marker_format(self, capsys):
         desktopEntry.emit_ready("127.0.0.1", 8180)
-        assert capsys.readouterr().out == "[TOGO] READY url=http://127.0.0.1:8180\n"
+        assert capsys.readouterr().out == "[CHP-PI-AI] READY url=http://127.0.0.1:8180\n"
 
     def test_migration_markers(self, capsys):
         desktopEntry.emit_migration_start()
         desktopEntry.emit_migration_end()
         assert capsys.readouterr().out.splitlines() == [
-            "[TOGO] MIGRATION_START",
-            "[TOGO] MIGRATION_END",
+            "[CHP-PI-AI] MIGRATION_START",
+            "[CHP-PI-AI] MIGRATION_END",
         ]
 
     def test_error_marker_is_single_line(self, capsys):
         desktopEntry.emit_error(2, "第一行\n第二行")
         out = capsys.readouterr().out
-        assert out == "[TOGO] ERROR code=2 message=第一行 第二行\n"
+        assert out == "[CHP-PI-AI] ERROR code=2 message=第一行 第二行\n"
 
 
 class TestApplyDesktopOverrides:

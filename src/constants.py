@@ -469,7 +469,10 @@ CONTAINER_LOG_DIR = "/tmp/gtsp-logs"
 
 # Label 键：记录归属校验用。按容器名清理预记录前必须校验该 label 与期望值一致，
 # 否则绝不 docker rm -f——避免误删宿主上同名的外部容器（设计文档 §3.5）。
-CONTAINER_LABEL_RECORD_ID = "com.togospace.container_record_id"
+CONTAINER_LABEL_RECORD_ID = "com.chp-pi-ai.container_record_id"
+# 改名前的 label 键：宿主机上可能还留着旧名容器，校验时一并认，
+# 否则它们会被判成「外部容器」而拒绝清理，造成容器泄漏。
+CONTAINER_LABEL_RECORD_ID_LEGACY = "com.togospace.container_record_id"
 
 # 自建容器内的两个挂载点
 CONTAINER_SELF_MOUNT_PATH = "/workspace/self"

@@ -38,7 +38,7 @@ pub fn storage_root() -> PathBuf {
             return PathBuf::from(trimmed);
         }
     }
-    home_dir().join(".togospace")
+    home_dir().join(".chp-pi-ai")
 }
 
 fn home_dir() -> PathBuf {
@@ -161,7 +161,7 @@ mod tests {
 
     fn temp_dir(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
-            "togospace-config-test-{}-{}",
+            "chp-pi-ai-config-test-{}-{}",
             name,
             std::process::id()
         ));

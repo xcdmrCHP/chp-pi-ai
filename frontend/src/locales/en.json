@@ -379,7 +379,7 @@
     "slogan": "Team Slogan",
     "responsibility": "Team Responsibility",
     "namePlaceholder": "e.g.: alpha-delivery",
-    "workDirPlaceholder": "e.g.: ~/.togospace/workspace/team_name (usually not required)",
+    "workDirPlaceholder": "e.g.: ~/.chp-pi-ai/workspace/team_name (usually not required)",
     "sloganPlaceholder": "e.g.: Silicon power, excellent capability",
     "responsibilityPlaceholder": "e.g.: 1. Core business dev 2. Improve system availability"
   },

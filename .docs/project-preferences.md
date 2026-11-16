@@ -65,7 +65,7 @@ git checkout chp/dev && git merge master
 
 - 更新检查、前端更新提示、发布手册的链接一律指向本仓自有仓库（`xcdmrCHP/chp-pi-ai`），不得指向上游发布页。
 - 不发布预构建镜像，Docker 镜像由使用者自行构建；CI 的镜像名从 `github.event.repository.name` 推导，不写死。
-- 代码层品牌改名（产品名、bundle id、环境变量前缀、用户数据目录）尚未开始，方案与风险见 `.docs/plans/backlog/rebrand-plan.md`。
+- 代码层改名已落地（产品名、bundle id、环境变量前缀、用户数据目录、构建产物名），当前命名与兼容矩阵见 `.docs/current/development.md` §7。新增代码一律用 `chp-pi-ai` / `CHP_PI_AI_*`，不要再用旧名。
 
 **冲突处理**
 
@@ -85,7 +85,7 @@ git checkout chp/dev && git merge master
 
 - **preset（预置内容）**：`assets/preset/role_templates/*.json`、`assets/preset/teams/*.json`，随源码提交，路径固定不可通过参数指定。
 - **config（运行配置）**：`STORAGE_ROOT/setting.json`，用户私有，**不提交**。可用 `--config-dir <dir>` 指定其他目录（目录下需有 `setting.json`）。
-- 所有可写目录由 `src/appPaths.py` 的 `STORAGE_ROOT` 统一管理：打包模式 `~/.togospace/`，开发模式 `repo/dev_storage_root/`，环境变量 `STORAGE_ROOT` 优先级最高（Docker 场景依赖它）。
+- 所有可写目录由 `src/appPaths.py` 的 `STORAGE_ROOT` 统一管理：打包模式 `~/.chp-pi-ai/`，开发模式 `repo/dev_storage_root/`，环境变量 `STORAGE_ROOT` 优先级最高（Docker 场景依赖它）。
 - 静态资源 `assets/` 不进 `STORAGE_ROOT`：打包在 `_MEIPASS`，开发在仓库 `assets/`。
 - 新增可写目录一律挂在 `STORAGE_ROOT` 下，不要往仓库根目录或用户家目录直接写。
 

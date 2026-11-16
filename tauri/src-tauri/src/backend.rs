@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use tauri::{Emitter, Manager};
 
 pub const START_TIMEOUT_MS: u64 = 15_000;
-const MARKER_PREFIX: &str = "[TOGO] ";
+const MARKER_PREFIX: &str = "[CHP-PI-AI] ";
 
 #[derive(Debug, Clone)]
 pub enum BackendError {
@@ -164,11 +164,11 @@ pub fn start(app: &tauri::AppHandle) -> Result<(), String> {
 
     let mut command = sys::platform::get_command(&resource_dir, &repo_root)?;
     command
-        .env("TOGOSPACE_DESKTOP", "1")
+        .env("CHP_PI_AI_DESKTOP", "1")
         .env("STORAGE_ROOT", &launch.storage_root)
-        .env("TOGOSPACE_DESKTOP_PORT", launch.port.to_string())
-        .env("TOGOSPACE_DESKTOP_TOKEN", &launch.token)
-        .env("TOGOSPACE_PARENT_PID", std::process::id().to_string())
+        .env("CHP_PI_AI_DESKTOP_PORT", launch.port.to_string())
+        .env("CHP_PI_AI_DESKTOP_TOKEN", &launch.token)
+        .env("CHP_PI_AI_PARENT_PID", std::process::id().to_string())
         // dev 模式下 Python 直接写管道，确保 marker 即时可见
         .env("PYTHONUNBUFFERED", "1");
 

@@ -32,7 +32,7 @@ session 以 **compact 边界** 划分：
 `util/sessionUtil.py`：
 
 ```python
-_SESSION_NAMESPACE = uuid.uuid5(uuid.NAMESPACE_URL, "togospace/agent-session")
+_SESSION_NAMESPACE = uuid.uuid5(uuid.NAMESPACE_URL, "chp-pi-ai/agent-session")
 
 def build_agent_session_id(agent_id: int, first_message_id: int) -> str:
     return str(uuid.uuid5(_SESSION_NAMESPACE, f"agent:{agent_id}:session:{first_message_id}"))

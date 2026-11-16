@@ -2,7 +2,7 @@
 """构建桌面形态的 Python 后端并放入 Tauri 资源目录。
 
 流程：
-1. PyInstaller onedir 打包 `scripts/togo_desktop.spec` → `build/TogoSpace-backend/`
+1. PyInstaller onedir 打包 `scripts/chp_pi_ai_desktop.spec` → `build/chp-pi-ai-backend/`
 2. 整棵目录树复制到 `tauri/build/backend/`，供 tauri.conf.json 的 bundle.resources 引用
 
 用法：
@@ -24,10 +24,10 @@ SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 TAURI_DIR = os.path.dirname(SCRIPT_DIR)
 REPO_ROOT = os.path.dirname(TAURI_DIR)
 
-SPEC_FILE = os.path.join(REPO_ROOT, "scripts", "togo_desktop.spec")
+SPEC_FILE = os.path.join(REPO_ROOT, "scripts", "chp_pi_ai_desktop.spec")
 # 本地构建产物统一放根目录 build/（PyInstaller 中间文件与 onedir 产物同处）
 BUILD_DIR = os.path.join(REPO_ROOT, "build")
-DIST_BACKEND = os.path.join(BUILD_DIR, "TogoSpace-backend")
+DIST_BACKEND = os.path.join(BUILD_DIR, "chp-pi-ai-backend")
 TARGET_DIR = os.path.join(TAURI_DIR, "build", "backend")
 
 
@@ -49,12 +49,12 @@ def _run(command: list[str], env: dict[str, str]) -> None:
 
 def _backend_executable() -> str:
     suffix = ".exe" if os.name == "nt" else ""
-    return os.path.join(TARGET_DIR, f"TogoSpace-backend{suffix}")
+    return os.path.join(TARGET_DIR, f"chp-pi-ai-backend{suffix}")
 
 
 def build_backend(python: str, arch: str) -> None:
     # build_desktop.py 已构建过时由 Tauri 的 beforeBuildCommand 跳过，避免重复打包
-    if os.environ.get("TOGOSPACE_SKIP_BACKEND_BUILD") == "1" and os.path.isfile(_backend_executable()):
+    if os.environ.get("CHP_PI_AI_SKIP_BACKEND_BUILD") == "1" and os.path.isfile(_backend_executable()):
         print(f"⏭️  跳过后端构建（已存在）: {_backend_executable()}")
         return
 
