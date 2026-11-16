@@ -16,7 +16,7 @@ They split up work, hold discussions, assign tasks, review each other's output �
 [![Platform](https://img.shields.io/badge/platform-macOS%20%7C%20Linux%20%7C%20Windows-lightgrey.svg)](#-quick-start)
 [![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
-[📦 Download Desktop App](https://github.com/alexazhou/TogoSpace/releases) · [🌐 Live Demo](https://demo.togoagent.org) · [🐳 Docker Deployment](docs/manual/DOCKER.md) · [💬 Community](#-community)
+[📦 Download Desktop App](https://github.com/alexazhou/TogoSpace/releases) · [🌐 Live Demo](https://demo.togoagent.org) · [🐳 Docker Deployment](.docs/manual/DOCKER.md) · [💬 Community](#-community)
 
 </div>
 
@@ -129,7 +129,7 @@ docker run -d \
 # Open http://localhost:7180 in your browser
 ```
 
-> The image is also published on Docker Hub: `alexazhou/togospace:latest`. See the [Docker Deployment Guide](docs/manual/DOCKER.md) for more options.
+> The image is also published on Docker Hub: `alexazhou/togospace:latest`. See the [Docker Deployment Guide](.docs/manual/DOCKER.md) for more options.
 
 ### Option 3: Run from source
 
@@ -165,11 +165,14 @@ Don't want to install anything? Try the [demo site](https://demo.togoagent.org) 
 
 ## 📚 Documentation
 
-- [Docker Deployment Guide](docs/manual/DOCKER.md)
-- [System Architecture](docs/tech/01_architecture/)
-- [Agent Drivers, Scheduling & Task Lifecycle](docs/tech/04_agent/)
-- [LLM Configuration Guide](docs/tech/05_llm/)
-- [Design Docs & Version History](docs/design/ROADMAP.md)
+- [Documentation map](.docs/README.md): how project knowledge is organised and maintained
+- [Development entry & runtime](.docs/current/development.md): start, test, logs, runtime directories
+- [Project preferences](.docs/project-preferences.md): layering, API style, git and test conventions
+- [Docker Deployment Guide](.docs/manual/DOCKER.md)
+- [System Architecture](.docs/current/01_architecture/)
+- [Agent Drivers, Scheduling & Task Lifecycle](.docs/current/04_agent/)
+- [LLM Configuration Guide](.docs/current/05_llm/)
+- [Design Docs & Version History](.docs/plans/roadmap.md)
 
 > Most in-depth docs are currently written in Chinese.
 

@@ -403,7 +403,7 @@ class ExecEnv(EnhanceEnum):
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Docker 容器化 Agent 沙箱 —— 运行参数（本版不支持用户配置，全部硬编码）
-# 设计依据：docs/design/2026-10-31-docker-agent-sandbox/step2_technical.md §3.1
+# 设计依据：.docs/design/2026-10-31-docker-agent-sandbox/step2_technical.md §3.1
 # ─────────────────────────────────────────────────────────────────────────────
 
 class ContainerArch(EnhanceEnum):

@@ -32,4 +32,4 @@ npm run build
 
 ## 开发约定
 
-开发规范（通用 UI 组件复用、`gu-*` 全局 CSS 规范）见 [docs/development.md](docs/development.md)。
+开发规范（通用 UI 组件复用、`gu-*` 全局 CSS 规范）见 [.docs/code-rule/frontend.md](../.docs/code-rule/frontend.md)。

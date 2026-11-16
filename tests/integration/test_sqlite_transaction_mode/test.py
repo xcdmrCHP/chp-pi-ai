@@ -6,7 +6,7 @@
   T3 事务内穿插非 DB 操作时，日志里的 `total` 明显大于 `begin`；
   T4 回滚记为 `ROLLBACK`。
 
-背景见 `docs/tech/03_dal/sqlite_transaction_concurrency.md`。
+背景见 `.docs/current/03_dal/sqlite_transaction_concurrency.md`。
 """
 import asyncio
 import contextlib

@@ -1,6 +1,6 @@
 """工具层单测：send_chat_msg 的 insert_immediately 生效与降级。
 
-对应设计文档 `docs/design/2026-11-05-agent-immediate-message/step2_technical.md` §6 第一组：
+对应设计文档 `.docs/design/2026-11-05-agent-immediate-message/step2_technical.md` §6 第一组：
 - 双 AI 单聊且对方支持 `host_managed_turn_loop` → 以 `insert_immediately=True` 写入；
 - 群聊 / Operator 单聊 / 对方驱动不支持 → 自动降级为 False 写入并返回说明，不抛错。
 """

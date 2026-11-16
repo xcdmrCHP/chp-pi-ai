@@ -3,7 +3,7 @@
 Tauri v2（Rust）负责窗口、启动画面、托盘、子进程与日志汇聚；Python 后端由 PyInstaller
 以 **onedir** 形态打包，作为 bundle resources 放在 `Resources/backend/`。
 
-设计文档：`docs/design/2026-10-29-tauri-desktop-shell/`
+设计文档：`.docs/design/2026-10-29-tauri-desktop-shell/`
 
 ## 目录结构
 
@@ -112,7 +112,7 @@ Rust 持有后端子进程的 stdin。退出时关闭 stdin → 后端读到 EOF
 从 Dock / Finder 启动时，macOS / Linux 只提供会话管理器的最小 `PATH`。外壳在启动阶段通过
 `<shell> -ilc` 读取一次用户登录 shell 的 `PATH`，注入 Python sidecar；后端及其子进程自然继承。
 实现见 `src/login_shell.rs`，设计见
-[docs/design/2026-11-08-desktop-login-shell-path](../docs/design/2026-11-08-desktop-login-shell-path/step2_technical.md)。
+[.docs/design/2026-11-08-desktop-login-shell-path](../.docs/design/2026-11-08-desktop-login-shell-path/step2_technical.md)。
 
 - 只同步 `PATH`；`JAVA_HOME`、`NVM_DIR`、`PNPM_HOME` 等仍不在后端环境中。
 - 结果在应用进程内缓存：修改 rc 文件后需重启桌面应用，托盘「重启后端」不会重新探测。

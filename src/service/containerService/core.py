@@ -1,6 +1,6 @@
 """容器生命周期编排：配额、命名、目标解析、gtsp 注入与清理。
 
-设计依据：docs/design/2026-10-31-docker-agent-sandbox/step2_technical.md §3 / §5。
+设计依据：.docs/design/2026-10-31-docker-agent-sandbox/step2_technical.md §3 / §5。
 
 **这一层只做编排，不打开 stdio 连接**：真正「进入容器」是 `TspAgentDriver` 的事
 （第 4 步）。本模块负责把「容器存在且可执行」、「库里有这条记录」两件事对齐。

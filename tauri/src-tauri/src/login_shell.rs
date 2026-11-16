@@ -3,7 +3,7 @@
 //! GUI 启动的 Tauri 外壳拿不到用户 shell 启动文件里的 `PATH`，而 sidecar 会继承同一份最小环境。
 //! 本模块在应用启动时探测一次登录 shell 的 `PATH`，缓存后注入 Python sidecar。
 //!
-//! 设计文档：`docs/design/2026-11-08-desktop-login-shell-path/step2_technical.md`。
+//! 设计文档：`.docs/design/2026-11-08-desktop-login-shell-path/step2_technical.md`。
 
 use std::ffi::{OsStr, OsString};
 use std::process::Command;

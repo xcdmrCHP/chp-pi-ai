@@ -1,6 +1,6 @@
 """Docker CLI 适配层：路径探测、argv 执行、超时控制与错误分类。
 
-设计依据：docs/design/2026-10-31-docker-agent-sandbox/step2_technical.md §3.3 / §3.6。
+设计依据：.docs/design/2026-10-31-docker-agent-sandbox/step2_technical.md §3.3 / §3.6。
 
 **只做「怎么调用 docker」，不做容器语义**：容器命名、配额、DB 编排都在 `core.py`。
 这一层的存在意义是让上层能在单测里替换成一个假的 CLI，从而不需要真 Docker。

@@ -16,7 +16,7 @@
 [![Platform](https://img.shields.io/badge/platform-macOS%20%7C%20Linux%20%7C%20Windows-lightgrey.svg)](#-快速开始)
 [![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
-[📦 下载桌面版](https://github.com/alexazhou/TogoSpace/releases) · [🌐 在线体验](https://demo.togoagent.org) · [🐳 Docker 部署](docs/manual/DOCKER.md) · [💬 加入交流群](#-交流群)
+[📦 下载桌面版](https://github.com/alexazhou/TogoSpace/releases) · [🌐 在线体验](https://demo.togoagent.org) · [🐳 Docker 部署](.docs/manual/DOCKER.md) · [💬 加入交流群](#-交流群)
 
 </div>
 
@@ -129,7 +129,7 @@ docker run -d \
 # 浏览器打开 http://localhost:7180
 ```
 
-> 镜像同时发布在 Docker Hub：`alexazhou/togospace:latest`。更多配置见 [Docker 部署指南](docs/manual/DOCKER.md)。
+> 镜像同时发布在 Docker Hub：`alexazhou/togospace:latest`。更多配置见 [Docker 部署指南](.docs/manual/DOCKER.md)。
 
 ### 方式三：源码运行
 
@@ -165,11 +165,14 @@ cd frontend && npm install && npm run dev
 
 ## 📚 文档
 
-- [Docker 部署指南](docs/manual/DOCKER.md)
-- [系统架构](docs/tech/01_architecture/)
-- [Agent 驱动、调度与任务生命周期](docs/tech/04_agent/)
-- [LLM 配置指南](docs/tech/05_llm/)
-- [设计文档与版本演进](docs/design/ROADMAP.md)
+- [文档地图](.docs/README.md)：项目知识的分类、阅读顺序与维护规则
+- [开发入口与运行形态](.docs/current/development.md)：启动、测试、日志、运行时目录
+- [项目偏好](.docs/project-preferences.md)：分层依赖、接口风格、Git 与测试约定
+- [Docker 部署指南](.docs/manual/DOCKER.md)
+- [系统架构](.docs/current/01_architecture/)
+- [Agent 驱动、调度与任务生命周期](.docs/current/04_agent/)
+- [LLM 配置指南](.docs/current/05_llm/)
+- [设计文档与版本演进](.docs/plans/roadmap.md)
 
 ---
 

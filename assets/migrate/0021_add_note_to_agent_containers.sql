@@ -7,6 +7,6 @@
 -- `ALTER TABLE ... ADD COLUMN` 由 SQLite 保证其余约束与索引原样保留。
 --
 -- 允许 NULL：存量行本来就没有说明，新建流程也允许不传（口径见
--- docs/design/2026-10-31-docker-agent-sandbox/step2_technical.md §2.1 / §6.2：
+-- .docs/design/2026-10-31-docker-agent-sandbox/step2_technical.md §2.1 / §6.2：
 -- 不传或传空串一律存 NULL，不用空串表达「没有说明」）。
 ALTER TABLE agent_containers ADD COLUMN note TEXT;

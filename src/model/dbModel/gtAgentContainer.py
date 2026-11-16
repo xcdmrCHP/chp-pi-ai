@@ -10,7 +10,7 @@ class GtAgentContainer(DbModelBase):
 
     外部 / 他人容器不入库：它们不进配额，也不会出现在 `list_containers` 里。
 
-    设计要点见 docs/design/2026-10-31-docker-agent-sandbox/step2_technical.md §2.1：
+    设计要点见 .docs/design/2026-10-31-docker-agent-sandbox/step2_technical.md §2.1：
     - `container_id` 存 Docker 的 12 位短 ID，不另造系统 ID；
     - 创建流程**先插入 `container_id = NULL` 的预记录**占用配额与名称，`docker create`
       成功后再回填，因此该列必须可空；

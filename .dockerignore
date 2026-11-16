@@ -35,6 +35,7 @@ __pycache__
 run/
 
 # 文档（可选，减少镜像大小）
+.docs/
 docs/
 
 # 脚本（打包发布用的，Docker 不需要）

@@ -1,6 +1,6 @@
 """集成测试：Agent 单聊加急消息（立即注入）——房间查找与双 AI 尾唤醒。
 
-对应设计文档 `docs/design/2026-11-05-agent-immediate-message/step2_technical.md` §6：
+对应设计文档 `.docs/design/2026-11-05-agent-immediate-message/step2_technical.md` §6：
 - `get_private_rooms_for_agent` 返回该 Agent 的所有已激活 PRIVATE 房间，Operator 控制房排首位；
 - 双 AI 单聊 `[A, B]` 中 B 结束轮次切回 IDLE 后，尾唤醒应调度 B（接收方）而非 A（发送方）。
 """

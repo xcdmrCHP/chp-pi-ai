@@ -1,6 +1,6 @@
 """集成测试：Agent 间跨房间安全边界注入（立即注入）。
 
-对应设计文档 `docs/design/2026-11-05-agent-immediate-message/step2_technical.md` §6 第二组：
+对应设计文档 `.docs/design/2026-11-05-agent-immediate-message/step2_technical.md` §6 第二组：
 Agent B 在跑群聊 turn 期间，Agent A 在 `alice_bob` 单聊房间发 `insert_immediately=True`
 消息，B 在安全边界按序收取该房间的全部未读消息并推进游标；后续该房间的
 ROOM_MESSAGE 调度任务因 `synced_count == 0` 自动跳过收尾。

@@ -1,6 +1,6 @@
 -- 0020: Agent 长期记忆系统 —— 新增记忆表 agent_memories。
 --
--- 设计要点（docs/design/2026-11-06-agent-memory-system/step2_technical.md §2.1）：
+-- 设计要点（.docs/design/2026-11-06-agent-memory-system/step2_technical.md §2.1）：
 -- ① 文本列统一 TEXT，不施加 DB 层长度约束：标题 / 概要 / 正文的长度上限、同名防重、
 --    星标配额等规则全部在 memoryService 层集中校验，后续调整配额无需迁移表结构。
 -- ② star_level / status 用 EnumField 口径存枚举 **name**（NONE/TITLE/SUMMARY、ACTIVE/ARCHIVED），
