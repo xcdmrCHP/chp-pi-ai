@@ -21,5 +21,6 @@
 | 文档 | 主题 | 相关代码 |
 |------|------|----------|
 | [tool_tool_result_pairing_issue.md](./tool_tool_result_pairing_issue.md) | 手动取消导致 `tool_call` 与 tool result 配对断裂 | `src/service/agentService/` |
+| [git-add-removes-missing-lfs-files.md](./git-add-removes-missing-lfs-files.md) | LFS 内容缺失时 `git add -A` 会把文件提交成删除 | `assets/execute/gtsp/`、`.gitattributes` |
 
 环境类「假红」陷阱不在这里，见 `../../current/07_test/local_env_selfcheck.md`。

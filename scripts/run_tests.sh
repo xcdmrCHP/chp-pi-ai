@@ -17,6 +17,14 @@ OPTS=("-n" "auto" "--dist" "loadscope")
 COV_OPTS=()
 PASSTHROUGH=()
 
+# 只装了 requirements.txt 的环境没有 pytest-xdist，此时 -n 会让 pytest 直接以 exit 4
+# 退出（且报错信息很像用法写错，容易误判成脚本 bug）。这里探测插件是否存在，
+# 缺失时自动退化为串行，保证默认命令在任何环境都能直接跑。
+if ! "$PYTEST_BIN" -h 2>/dev/null | grep -q -- '--dist'; then
+  echo "⚠️  pytest-xdist 未安装，自动改为串行执行（安装：$PYTEST_BIN -m pip install pytest-xdist）"
+  OPTS=()
+fi
+
 # Parse arguments
 for arg in "$@"; do
   case $arg in
@@ -27,6 +35,15 @@ for arg in "$@"; do
     --serial)
       # Run tests serially (no xdist)
       OPTS=()
+      ;;
+    --timeout=*|--timeout)
+      # pytest-timeout 在 CI 单独安装；本地缺失时直接报错会打断整个脚本，
+      # 这里显式提示后忽略该参数，让用例照常执行。
+      if ! "$PYTEST_BIN" -h 2>/dev/null | grep -q -- '--timeout'; then
+        echo "⚠️  pytest-timeout 未安装，已忽略 $arg"
+        continue
+      fi
+      PASSTHROUGH+=("$arg")
       ;;
     *)
       PASSTHROUGH+=("$arg")

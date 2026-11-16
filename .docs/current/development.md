@@ -95,9 +95,16 @@ python3 tauri/scripts/build_desktop.py [--arch arm64|x86_64] [--action ...]
 ./scripts/run_tests.sh tests/api          # API 测试需显式指定（启动真实后端 + Mock LLM）
 ```
 
-- 默认范围不含 `tests/api`。全量默认套件约 15-20 秒。
+- 默认范围不含 `tests/api`。实测全量默认套件串行约 7 分钟（2301 passed / 1 xfailed）；装了 `pytest-xdist` 后并行明显更快。
+- `pytest-xdist` / `pytest-timeout` **不在** `requirements.txt` 里，CI 装完依赖后额外安装。本地缺失时 `run_tests.sh` 会自动退化为串行并给出提示，不会直接报错退出。
 - API 测试会绑定 `127.0.0.1` 端口启动 mock 服务，沙盒环境通常需要先提权。
 - 类型检查：`./scripts/run_mypy.sh`；版本号一致性：`python3 scripts/verify_versions.py`。
+
+### 本地 Python 版本
+
+- 目标版本以 CI 为准：3.10 / 3.11；`mypy.ini` 固定 `python_version = 3.11`，桌面打包固定 3.11。
+- 建议用 3.11 建 `.venv`（验证本节时的环境为 CPython 3.11.16，`requirements.txt` 全量安装后 `.venv` 约 492MB）。
+- 系统 Python 比目标版本新很多（如 3.14）时，部分依赖（mypy 等）会退化为纯 Python 实现，行为与 CI 不一致；不要用系统解释器直接跑测试。
 
 ## 5. 日志
 
