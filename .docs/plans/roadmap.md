@@ -350,6 +350,27 @@
 
 ---
 
+### V29: Pi Runtime 接入与平台化（规划中）
+
+> 状态（最后更新 2026-11-16）：**未开工，仅完成设计**。设计文档
+> [2026-11-16-pi-runtime-integration](../design/2026-11-16-pi-runtime-integration/step1_product.md)；
+> 本文内容均为计划，不代表当前已具备的能力。
+
+把「多 Agent 聊天室 + 协作任务」升级为以项目为中心的多 Agent 开发平台：
+
+- **Agent Runtime 外移**：模型对话、工具循环、上下文压缩、Session 持久化交给独立的 Node + Pi SDK 服务，Python 只管业务，避免两套系统同时管同一份历史
+- **Project 为一级单位**：Project → Repository → 任务/团队；普通目录即可建项目，可关联多个 Git 仓库
+- **Task 与 TaskRun 分离**：租约、执行代次、幂等键、待核查状态，副作用工具重放不重复执行
+- **Worktree 隔离**：每个有写权限的 Run 在独立 Worktree 与分支工作，验收后按策略本地合并
+- **结构化决策**：DecisionRequest 持久化，主管/顾问/用户三级裁决，批准后只恢复受影响任务
+- **文档与知识入库**：版本化存数据库，默认不落盘不进 Git，需要时显式导出
+- **模型池**：Provider → Model Pool → Agent，按能力筛选并记录实际使用
+
+先行验证（SPIKE-1~3）结论见 `.docs/note/decisions/pi-runtime-adoption.md`。
+
+---
+
+
 ## 技术栈
 
 | 类别 | 技术 | 版本 |
@@ -522,3 +543,8 @@
 - [2026-11-07 桌面端登录 shell 环境读取（DSH 对照与移植方案）](../design/2026-10-29-tauri-desktop-shell/login-shell-environment_design.md)
 - [2026-11-06 Agent 文本记忆系统](../design/2026-11-06-agent-memory-system/step1_product.md) · [技术设计](../design/2026-11-06-agent-memory-system/step2_technical.md)
 - [2026-11-07 Agent 上下文容量实时进度条](../design/2026-11-07-agent-context-capacity-meter/step1_product.md) · [技术设计](../design/2026-11-07-agent-context-capacity-meter/step2_technical.md)
+
+### V29
+- [产品设计](../design/2026-11-16-pi-runtime-integration/step1_product.md)
+- [技术设计](../design/2026-11-16-pi-runtime-integration/step2_technical.md)
+- [开发任务表](../design/2026-11-16-pi-runtime-integration/step3_tasks.md)

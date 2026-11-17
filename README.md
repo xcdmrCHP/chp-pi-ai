@@ -56,6 +56,7 @@
 ├── assets/       # preset、i18n、migrate、skills、icons、execute
 ├── scripts/      # 启停、测试、构建、校验脚本
 ├── tests/        # unit / integration / lifecycle / api / e2e / real
+├── pi-runtime/   # Pi Agent Runtime（Node，实验性原型，见 .docs/note/decisions/pi-runtime-adoption.md）
 ├── .docs/        # 项目知识，见 .docs/README.md
 └── dev_storage_root/   # 开发模式运行数据（自动生成，已忽略）
 ```
