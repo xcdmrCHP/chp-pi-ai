@@ -540,3 +540,52 @@ def test_tool_result_text_falls_back_to_message() -> None:
     from service.piToolBridgeService import _result_to_text
 
     assert _result_to_text({"success": True, "message": "消息已送达"}) == "消息已送达"
+
+
+def test_room_turn_uses_agent_scoped_session() -> None:
+    """房间轮次在第一阶段按 Agent 复用会话（保持跨房间连续的记忆表现）。
+
+    第二阶段才会切到 room 级隔离；这里锁定"不要提前切"，否则用户会突然觉得
+    Agent 换个房间就失忆。
+    """
+    from constants import ScheduleJobType
+
+    driver = _make_driver([])
+    job = _make_job()
+    job.task_data = {"room_id": 9}
+    job.job_type = ScheduleJobType.ROOM_MESSAGE
+
+    mode, scope = driver._session_scope(job)
+    assert mode == "project"
+    assert scope == "", "Agent 级会话不需要 scope_key"
+
+
+def test_todo_task_uses_task_scoped_session() -> None:
+    """协作任务按任务隔离，且同一任务的重试继续复用同一会话。"""
+    from constants import ScheduleJobType
+
+    driver = _make_driver([])
+    job = _make_job()
+    job.task_data = {"agent_task_id": 99}
+    job.job_type = ScheduleJobType.TODO_TASK
+
+    mode, scope = driver._session_scope(job)
+    assert mode == "task"
+    assert scope == "task:99"
+
+    # 重试（attempt 变化）仍落在同一 scope 上，上下文不丢。
+    retry = _make_job(attempt=2)
+    retry.task_data = {"agent_task_id": 99}
+    retry.job_type = ScheduleJobType.TODO_TASK
+    assert driver._session_scope(retry) == ("task", "task:99")
+
+
+def test_task_without_id_falls_back_to_agent_scope() -> None:
+    """任务 job 缺 agent_task_id 时退回 Agent 级，而不是造一条无主的 task 会话。"""
+    from constants import ScheduleJobType
+
+    driver = _make_driver([])
+    job = _make_job()
+    job.task_data = {}
+    job.job_type = ScheduleJobType.TODO_TASK
+    assert driver._session_scope(job) == ("project", "")

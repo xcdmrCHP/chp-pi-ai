@@ -20,7 +20,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from constants import AgentActivityStatus, AgentActivityType, OpenaiApiRole
+from constants import AgentActivityStatus, AgentActivityType, OpenaiApiRole, ScheduleJobType
 from exception import TogoException
 from model.dbModel.gtScheduleJob import GtScheduleJob
 from service import agentActivityService, piToolBridgeService
@@ -135,11 +135,8 @@ class PiAgentDriver(AgentDriver):
             health.get("model_mode"),
             health.get("sessions"),
         )
-        await self._client.ensure_session(
-            agent_id=self.host.gt_agent.id,
-            project_id=self._team_id,
-            cwd=self.host.agent_workdir,
-        )
+        # 这里**不预建会话**：会话按业务作用域在 run 时取。
+        # 启动时就建一个"默认会话"，会在任务会话之外多出一条没人用的空会话。
 
     async def shutdown(self) -> None:
         if self._client is not None:
@@ -185,10 +182,13 @@ class PiAgentDriver(AgentDriver):
         self._active_run_id = run_id
         result: PiRunResult | None = None
         try:
+            session_mode, scope_key = self._session_scope(job)
             session_ref = await self._client.ensure_session(
                 agent_id=self.host.gt_agent.id,
                 project_id=self._team_id,
                 cwd=self.host.agent_workdir,
+                session_mode=session_mode,
+                scope_key=scope_key,
             )
             await self._client.start_run(
                 run_id=run_id,
@@ -336,6 +336,25 @@ class PiAgentDriver(AgentDriver):
             self.host.gt_agent.id, job.id, job.job_type,
         )
         return ""
+
+    def _session_scope(self, job: GtScheduleJob) -> tuple[str, str]:
+        """解析本次 run 应该落在哪个会话上（第一阶段语义）。
+
+        - 房间轮次（ROOM_MESSAGE）→ `project`：按 Agent 长期复用，保持现有"跨房间连续"
+          的记忆表现。第二阶段才切到 `room:<room_key>`。
+        - 协作任务（TODO_TASK）→ `task` + `task:<agent_task_id>`：任务级隔离，
+          同一任务的重试继续复用同一会话（失败上下文对重试有帮助）。
+
+        区分这两者的意义：都叫 job，但一个是一次发言、一个是独立目标；
+        不区分就会因为"复用"而让任务上下文漏进房间对话，或反过来。
+        """
+        task_data = job.task_data or {}
+        if job.job_type == ScheduleJobType.TODO_TASK and task_data.get("agent_task_id"):
+            return "task", f"task:{task_data['agent_task_id']}"
+        if job.job_type == ScheduleJobType.ROOM_MESSAGE and task_data.get("room_id"):
+            # 第一阶段仍按 Agent 复用；第二阶段改为 f"room:{room_key}"。
+            return "project", ""
+        return "project", ""
 
     def _build_run_id(self, job: GtScheduleJob) -> str:
         """生成稳定的 run_id。

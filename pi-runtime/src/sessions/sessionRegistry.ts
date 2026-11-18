@@ -22,6 +22,13 @@ export interface SessionRecord {
   /** 会话工作目录；Pi 的工具以此为基准访问文件。 */
   readonly cwd: string;
   readonly sessionMode: string;
+  /**
+   * 业务作用域键（第一阶段用它区分"房间会话"与"任务会话"）。
+   *
+   * 为空表示按 Agent 复用；非空时按 `agent + scope_key` 复用。
+   * 第二阶段按 Room 拆分时，这里会变成 `room:<room_key>`，不需要改表结构。
+   */
+  readonly scopeKey?: string;
   readonly createdAt: string;
   /** Pi 的 JSONL 会话文件绝对路径；恢复时按它打开。 */
   readonly file: string;
@@ -32,6 +39,8 @@ export interface CreateSessionInput {
   readonly projectId: number;
   readonly cwd: string;
   readonly sessionMode: string;
+  /** 见 SessionRecord.scopeKey；为空时按 Agent 复用。 */
+  readonly scopeKey?: string;
 }
 
 interface IndexFile {
@@ -40,8 +49,13 @@ interface IndexFile {
 
 export class SessionRegistry {
   private readonly sessions = new Map<string, SessionRecord>();
-  /** agent_id → session_ref：同一 Agent 默认复用同一会话，保证跨轮记忆连续。 */
-  private readonly byAgent = new Map<number, string>();
+  /**
+   * 复用键 → session_ref。键为 `${agentId}:${scopeKey}`。
+   *
+   * 用 scope 而不是只用 agent_id：同一 Agent 现在可能同时持有房间会话与任务会话，
+   * 只用 agent 做键会让它们互相顶掉（任务跑完，房间上下文被换走）。
+   */
+  private readonly byScope = new Map<string, string>();
   private readonly indexPath: string;
 
   constructor(private readonly dataDir: string) {
@@ -59,12 +73,21 @@ export class SessionRegistry {
       const raw = JSON.parse(readFileSync(this.indexPath, "utf-8")) as IndexFile;
       for (const record of Object.values(raw.sessions ?? {})) {
         this.sessions.set(record.sessionRef, record);
-        this.byAgent.set(record.agentId, record.sessionRef);
+        // 旧索引里的记录没有 scopeKey（都是 task 模式、且当时不写复用映射），
+        // 这里按"有 scope 才建映射"处理，避免把历史散会话当成可复用会话。
+        if (record.scopeKey !== undefined || record.sessionMode === "project") {
+          this.byScope.set(this._scopeKeyOf(record.agentId, record.scopeKey), record.sessionRef);
+        }
       }
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
       process.stderr.write(`[PI-RUNTIME] 会话索引损坏，将重建: ${reason}\n`);
     }
+  }
+
+  /** 复用键：agent + scope；scope 为空表示 Agent 级会话。 */
+  private _scopeKeyOf(agentId: number, scopeKey?: string): string {
+    return `${agentId}:${scopeKey ?? ""}`;
   }
 
   private saveIndex(): void {
@@ -80,15 +103,22 @@ export class SessionRegistry {
    * `sessionMode=task` 表示任务级隔离（未来的独立 TaskRun），另开新会话不复用。
    */
   create(input: CreateSessionInput): SessionRecord {
-    const reusableRef = input.sessionMode === "task" ? undefined : this.byAgent.get(input.agentId);
-    if (reusableRef) {
-      const existing = this.sessions.get(reusableRef);
-      if (existing && existsSync(existing.file)) {
+    // project = 按 Agent（或 agent+scope）长期复用；task 也复用，但必须带 scope_key，
+    // 否则不同任务会共用一个上下文（互相污染）。没有 scope_key 的 task 按一次性处理。
+    const reusable = input.sessionMode === "task" && !input.scopeKey
+      ? undefined
+      : this.byScope.get(this._scopeKeyOf(input.agentId, input.scopeKey));
+
+    if (reusable) {
+      const existing = this.sessions.get(reusable);
+      if (existing) {
+        // 只信索引记录，**不检查文件是否已落盘**：Pi 的 SessionManager 在首次写入
+        // entry 之前不会创建 JSONL，新建的会话天然"文件不存在"。按文件存在性判断会
+        // 把每个新会话都当成失效，于是每次请求都重新建 —— 复用直接失效（实测踩到：
+        // 同 scope 连续两次请求拿到两个不同 session_ref）。
         return existing;
       }
-      // 文件被清理过：丢掉这条映射，走下面的新建流程，避免反复打开不存在的文件。
-      this.sessions.delete(reusableRef);
-      this.byAgent.delete(input.agentId);
+      this.byScope.delete(this._scopeKeyOf(input.agentId, input.scopeKey));
     }
 
     const sessionRef = `pisess-${randomUUID()}`;
@@ -105,12 +135,14 @@ export class SessionRegistry {
       projectId: input.projectId,
       cwd: input.cwd,
       sessionMode: input.sessionMode,
+      scopeKey: input.scopeKey,
       createdAt: new Date().toISOString(),
       file,
     };
     this.sessions.set(sessionRef, record);
-    if (input.sessionMode !== "task") {
-      this.byAgent.set(input.agentId, record.sessionRef);
+    // 有 scope_key 的会话一定登记复用映射；没有 scope_key 的 task 会话是一次性的，不登记。
+    if (input.scopeKey || input.sessionMode !== "task") {
+      this.byScope.set(this._scopeKeyOf(input.agentId, input.scopeKey), record.sessionRef);
     }
     this.saveIndex();
     return record;

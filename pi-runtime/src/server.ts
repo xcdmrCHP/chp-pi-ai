@@ -159,9 +159,12 @@ async function handleRequest(
       projectId: Number(body.project_id ?? 0),
       cwd: String(body.cwd ?? process.cwd()),
       sessionMode: String(body.session_mode ?? "project"),
+      // 任务级会话靠它区分不同任务；为空表示按 Agent 复用。
+      scopeKey: String(body.scope_key ?? ""),
     });
     sendJson(res, 201, {
       session_ref: record.sessionRef,
+      scope_key: record.scopeKey ?? "",
       created_at: record.createdAt,
       // 会话文件名回给 Python 只是诊断用；运行时不依赖它（自己按 session_ref 查）。
       session_file: record.file,

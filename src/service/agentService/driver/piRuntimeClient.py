@@ -70,8 +70,11 @@ class PiRuntimeClient:
         self._timeout = aiohttp.ClientTimeout(total=timeout_seconds)
         self._poll_interval = poll_interval_seconds
         self._session: aiohttp.ClientSession | None = None
-        # 会话引用按 agent 缓存：Pi 侧上下文由 Session 承载，重复建会话会丢上下文。
-        self._session_refs: dict[int, str] = {}
+        # 会话引用缓存：键是 (agent_id, scope_key)。
+        #
+        # 只用 agent_id 做键是不够的 —— 同一 Agent 现在可能同时有"房间会话"和
+        # "任务会话"（第一阶段按此拆分），只按 agent 缓存会让两者互相顶掉。
+        self._session_refs: dict[tuple[int, str], str] = {}
 
     async def __aenter__(self) -> "PiRuntimeClient":
         await self.start()
@@ -116,20 +119,41 @@ class PiRuntimeClient:
         async with self._session.get(f"{self._base_url}/internal/v1/health") as response:
             return await response.json()
 
-    async def ensure_session(self, agent_id: int, project_id: int, cwd: str, session_mode: str = "task") -> str:
-        """取得（或首次创建）该 Agent 的会话引用。"""
-        cached = self._session_refs.get(agent_id)
+    async def ensure_session(
+        self,
+        agent_id: int,
+        project_id: int,
+        cwd: str,
+        session_mode: str = "project",
+        scope_key: str = "",
+    ) -> str:
+        """取得（或首次创建）会话引用。
+
+        Args:
+            session_mode: ``project`` = 按 Agent 长期复用（房间轮次）；``task`` = 按
+                ``scope_key`` 的任务级复用。**默认必须是 project**：默认 task 会让每次
+                进程启动都新建会话，表现为"重启后 Agent 失忆"（实测踩到过）。
+            scope_key: 任务级会话的业务作用域，如 ``task:123``。为空时只按 Agent 复用。
+        """
+        cache_key = (agent_id, scope_key)
+        cached = self._session_refs.get(cache_key)
         if cached:
             return cached
         data = await self._request(
             "POST",
             "/internal/v1/sessions",
-            {"agent_id": agent_id, "project_id": project_id, "cwd": cwd, "session_mode": session_mode},
+            {
+                "agent_id": agent_id,
+                "project_id": project_id,
+                "cwd": cwd,
+                "session_mode": session_mode,
+                "scope_key": scope_key,
+            },
         )
         session_ref = str(data.get("session_ref") or "")
         if not session_ref:
             raise PiRuntimeError("运行时未返回 session_ref")
-        self._session_refs[agent_id] = session_ref
+        self._session_refs[cache_key] = session_ref
         return session_ref
 
     async def start_run(
