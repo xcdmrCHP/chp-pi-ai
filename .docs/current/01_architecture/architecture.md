@@ -208,8 +208,13 @@ src/
 `PI` 的 `supports_steer` 当前为 `False`：加急注入链路未接线，消息按普通消息降级并附说明。
 接入预留见 `.docs/design/2026-11-16-pi-runtime-integration/step4_contract.md` §11。
 
-**容器执行当前不可用**：该能力原本由 TSP 驱动承载，驱动删除后没有入口；
-`containerService` 保留，`enter_container` 在 Pi 驱动上明确报 `driver_not_support_container`。
+**容器执行**（受控工具模式）：Pi 的命令执行与文件读写由 `containerExecService` 代理到
+一个受控 Docker 容器（`container_bash` / `container_read_file` / `container_write_file` /
+`container_list_dir`），挂载 Agent 私有目录（可写）与团队共享目录（只读）。
+默认关闭（`setting.agent_container`），默认不出网，限 1 核 / 2G / 256 进程，以 uid 1000 运行。
+
+「切换执行环境」这类入口（`enter_container` / `exit_to_host`）在 Pi 驱动上仍抛
+`driver_not_support_container`：执行环境由执行容器固定承载，没有"在各种容器间切换"的概念。
 
 ### 5.5 上下文压缩（`compact.py`）
 

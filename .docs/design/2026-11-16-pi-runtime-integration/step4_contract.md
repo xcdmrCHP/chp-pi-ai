@@ -224,10 +224,58 @@ Pi 显式覆写为 `False`。取值理由：加急消息目前只写进 host 侧
 | 前端 | `driver_types` 只返回一项，选择器退化为单项 |
 | 测试 | 业务逻辑（房间轮次/工具编排/压缩）改用 `tests/support/host_loop_driver.py` 覆盖，不启动 Node |
 
-**功能回退（必须知道）**：容器执行原本由 TSP 驱动承载（切换 gtsp 执行环境），
-驱动删除后**没有入口**。`containerService` 完整保留，`enter_container` 在 Pi 驱动上
-明确抛 `driver_not_support_container`，容器工具也不再对任何驱动暴露。
-恢复需要把容器执行接进 Pi 的工具（见 §8 与后续工单）。
+容器执行已按「受控工具模式」重建，见 §10.3。
+
+`enter_container` 这类**沙箱管理**入口仍然不提供（Pi 侧没有"切换执行环境"的概念，
+执行环境由执行容器固定承载）；对 Pi 驱动调用它依旧抛 `driver_not_support_container`。
+
+## 10.3 容器执行（受控工具模式，已落地）
+
+Pi 的循环在 Node 里，模型本身没有任何文件/命令能力（内置工具已禁用）。执行落在一个
+**受控 Docker 容器**内，由 Python 工具层代理：
+
+| 工具 | 作用 |
+|------|------|
+| `container_bash` | 在容器内跑 shell 命令（`sh -lc`），cwd 固定为 `/workspace/self` |
+| `container_read_file` | 读容器内文件 |
+| `container_write_file` | 写容器内文件（内容走 stdin，避免命令行长度与转义问题） |
+| `container_list_dir` | 列目录 |
+
+挂载布局沿用既有约定：Agent 私有目录可写挂到 `/workspace/self`，
+团队共享目录只读挂到 `/workspace/team_shared`。路径一律相对私有目录解析，
+绝对路径与 `..` 逃逸由 `_safe_rel_path` 直接拒绝。
+
+安全边界（`setting.json` 的 `agent_container`，默认关闭）：
+
+| 项 | 默认 | 理由 |
+|----|------|------|
+| `network` | `none` | 执行容器默认不需要出网；需要时显式打开 |
+| `cpus` / `memory` / `pids_limit` | `1` / `2g` / `256` | 没有配额时一个失控命令能拖垮宿主 |
+| `security-opt` | `no-new-privileges` | 防止容器内提权影响宿主 |
+| `user` | `1000:1000` | 见下 |
+| `exec_timeout_seconds` | `120` | 命令可能挂住，必须有硬上限 |
+
+`user` 之所以默认非 root：实测以 root 运行时，容器往挂载目录写文件会让**宿主上的文件属主
+变成 root**，用户随后删不掉自己的产物。若所用镜像没有 uid 1000，改配置或显式留空。
+
+工具暴露条件：`agent_container.enabled` **且** docker 可调用（`containerExecService.is_available()`）。
+不可用时工具不会出现在清单里 —— 列给模型一个注定失败的工具，会让它把环境问题误判成参数用错。
+
+已实测（真实模型）：`id -u` = 1000、`uname -m` = x86_64、写读文件成功，
+容器配置核对为 `Network=none CPU=1核 Mem=2G Pids=256 User=1000:1000`。
+
+实现中踩到的两个坑（都已在代码注释里标注）：
+
+1. **工具暴露与执行用了两张表**：schema 从 `_exec_func_tools` 下发，而执行期按名字查找
+   只查了另外两张表 → 模型看到 `container_bash`、调用却返回 "Function not found"。
+2. **工具结果只回 message**：`container_bash` 的 stdout 在结构化字段里，而结果文本只取
+   `message`，模型因此"执行成功但看不到输出"，改用写文件再读回来绕过。现在结果文本
+   会保留 `content`/`stdout`/`result`/`data` 等数据主体。
+
+并发安全：`ensure_container` 按 Agent 加锁，"查找 + 创建"整体串行；跨进程撞名时
+（另一个后端实例已建好）捕获 `already in use` 并复用已有容器。
+
+**未做**（后续工单）：镜像白名单校验、出网目标白名单、容器内产物回收策略。
 
 ## 11. 加急（steer）接入预留（未实现）
 
@@ -293,7 +341,7 @@ Node 侧会如实返回 `rejected`，但用户看到的是"点了加急没反应
 SDK 的 `steer` 是"当前 assistant turn 结束后"注队。两者**看起来**对齐，但没有实测确认
 批次粒度是否一致。接入时要先验证一次，再决定产品文案是否需要说明延迟。
 
-## 12. `Pi-only` 部署与调度闸门（待决）
+## 12. `Pi-only` 部署与调度闸门（已实施，方案 B）
 
 ### 12.1 现象
 
@@ -329,5 +377,16 @@ schedulerService.start_schedule()
 | B 保守放宽 | 仅当**所有已启用 team 的 Agent 都是 `pi` 驱动**且运行时就绪时放行 | 条件明确；混合团队仍要求 LLM 配置（那时确实需要） |
 | C 完全放宽 | 闸门改为"存在任一可用推理后端"（LLM 或 Pi 运行时） | 混合团队里 native/tsp Agent 会在 turn 时才失败，需要额外的不可调度标记 |
 
-倾向 **B**：它不会把"用了 native 驱动但没配 LLM"的团队拖进运行期失败。
-选定后再改 `schedulerService.start_schedule()` 与 `systemController` 的 `not_running_reason` 文案。
+**已按 B 实施**：`schedulerService.pi_only_scheduling_ready()` 依次检查
+
+1. Pi 运行时进程确实在跑（配置开着但进程起不来不算）；
+2. 至少存在一个有成员的启用团队；
+3. 这些成员**全部**是 Pi 驱动。
+
+三条都满足时，即使没有配置 `llm_providers` 也放行调度，并在日志里记 `source=pi_runtime`。
+`/system/status.json` 同步调整：`initialized` 在任一路径就绪时为真，Pi 路径额外返回
+`inference_source="pi_runtime"`，不谎报模型名。
+
+保留"全部成员都是 Pi"这条判断的意义：混合团队里若有非 Pi 驱动，那些 Agent 的推理依赖
+项目 LLM，放行会让它们运行到 turn 才失败 —— 失败出现得晚、还夹在正常调度里，很难归因。
+Pi-only 迁移完成后这条恒真，但仍作为防御性检查保留。

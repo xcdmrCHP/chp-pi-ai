@@ -112,7 +112,9 @@ python3 tauri/scripts/build_desktop.py [--arch arm64|x86_64] [--action ...]
   `agent_id → 会话文件` 的映射在同目录的 `sessions.index.json`。删掉映射等于让所有 Agent 失忆。
 - 本版本只有 `pi` 一个驱动；存量 Agent 由迁移 `0022` 归一。传历史驱动名（native / tsp / claude_sdk）
   会在创建驱动时直接报错。
-- 容器执行当前不可用（原本由 TSP 驱动承载），`enter_container` 会明确报错。
+- 容器执行：Pi 的命令/文件工具由 `containerExecService` 代理到受控 Docker 容器。
+  需在 `setting.json` 开 `agent_container.enabled`，默认 `network=none`、1 核 / 2G / 256 进程、
+  uid 1000；镜像缺该 uid 时改 `agent_container.user` 或留空。
 
 自检：
 
