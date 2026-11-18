@@ -89,12 +89,14 @@ async function handleStartRun(
   const input: StartRunInput = {
     runId,
     sessionRef,
+    sessionFile: session.file,
     prompt: String(body.prompt ?? ""),
     systemPrompt: String(body.system_prompt ?? "你是一个多 Agent 团队中的成员。"),
     leaseEpoch: Number(body.lease_epoch ?? 0),
     backendBaseUrl,
     internalToken: ctx.config.token,
     cwd: session.cwd,
+    dataDir: ctx.config.dataDir || session.cwd,
     fakeScript: body.fake_script as StartRunInput["fakeScript"],
   };
 
@@ -158,7 +160,12 @@ async function handleRequest(
       cwd: String(body.cwd ?? process.cwd()),
       sessionMode: String(body.session_mode ?? "project"),
     });
-    sendJson(res, 201, { session_ref: record.sessionRef, created_at: record.createdAt });
+    sendJson(res, 201, {
+      session_ref: record.sessionRef,
+      created_at: record.createdAt,
+      // 会话文件名回给 Python 只是诊断用；运行时不依赖它（自己按 session_ref 查）。
+      session_file: record.file,
+    });
     return;
   }
 
@@ -168,7 +175,7 @@ async function handleRequest(
   }
 
   // /internal/v1/runs/{id}[/events|/abort|/steer]
-  const runMatch = /^\/internal\/v1\/runs\/([^/]+)(\/events|\/abort|\/steer)?$/.exec(path);
+  const runMatch = /^\/internal\/v1\/runs\/([^/]+)(\/events|\/abort|\/steer|\/compact)?$/.exec(path);
   if (runMatch) {
     const runId = decodeURIComponent(runMatch[1] as string);
     const action = runMatch[2];
@@ -203,16 +210,41 @@ async function handleRequest(
     if (action === "/abort" && req.method === "POST") {
       const body = await readJsonBody(req);
       const reason = String(body.reason ?? "");
-      const agent = state.agent;
-      if (agent) {
+      const session = state.session;
+      if (session) {
+        // 记录取消意图：结算时据此落成 CANCELLED，而不是 FAILED 或待核查。
+        state.abortRequested = true;
+        state.error = reason;
         // 真正作用到 Pi 的循环上：只改状态会让模型继续跑完并继续产生副作用。
-        agent.abort();
+        await session.abort();
         sendJson(res, 202, { status: "cancellation_accepted", run_id: runId });
       } else {
         // 已结算或尚未开始：没有可中止的循环，如实回执而不是假装正在取消。
         sendJson(res, 200, { status: "settled", run_id: runId, run_status: state.status });
       }
       state.events.append("run.abort_requested", { reason });
+      return;
+    }
+
+    if (action === "/compact" && req.method === "POST") {
+      const session = state.session;
+      if (!session) {
+        sendJson(res, 200, { status: "rejected", message: "运行不在执行中", run_id: runId });
+        return;
+      }
+      try {
+        const result = await session.compact();
+        // 压缩结果直接来自返回值：它是唯一权威，别从事件里猜。
+        const summary = result as { tokensBefore?: number; tokensAfter?: number } | undefined;
+        const event = state.events.append("run.compaction_done", {
+          tokensBefore: summary?.tokensBefore ?? null,
+          tokensAfter: summary?.tokensAfter ?? null,
+        });
+        sendJson(res, 200, { status: "compacted", run_id: runId, seq: event.seq });
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        sendJson(res, 500, { status: "error", message, run_id: runId });
+      }
       return;
     }
 
@@ -225,13 +257,13 @@ async function handleRequest(
         sendJson(res, 200, { status: "duplicate", run_id: runId });
         return;
       }
-      const agent = state.agent;
-      if (!agent) {
+      const session = state.session;
+      if (!session) {
         sendJson(res, 200, { status: "rejected", message: "运行不在执行中", run_id: runId });
         return;
       }
-      // Pi 的 UserMessage 要求 timestamp，缺了类型不通过（SDK 用它排序多轮消息）。
-      agent.steer({ role: "user", content: message, timestamp: Date.now() });
+      // 会话层自己负责把文本排进当前批次之后，不需要我们再构造 UserMessage。
+      session.steer(message);
       if (idempotencyKey) {
         state.steerKeys.add(idempotencyKey);
       }
@@ -250,7 +282,7 @@ async function main(): Promise<void> {
   const ctx: RuntimeContext = {
     config,
     resolved,
-    sessions: new SessionRegistry(),
+    sessions: new SessionRegistry(config.dataDir || process.cwd()),
     runs: new RunRegistry(),
   };
 

@@ -290,3 +290,223 @@ def test_system_prompt_carries_tool_contract() -> None:
     prompt = driver._effective_system_prompt
     assert "send_chat_msg" in prompt
     assert "finish_action" in prompt
+
+
+@pytest.mark.asyncio
+async def test_finish_action_receives_schedule_job(monkeypatch: pytest.MonkeyPatch) -> None:
+    """工具上下文必须带 schedule_job。
+
+    `finish_action` 用 `schedule_job.job_type` 判断当前是不是协作任务；
+    传 None 会让「任务还没做完」的收尾被当成普通房间轮次放行。
+    """
+    from service import piToolBridgeService, funcToolService
+
+    piToolBridgeService.reset()
+    piToolBridgeService.register_run(
+        "run-todo", agent_id=7, team_id=3, lease_epoch=1,
+        room_id=None, job_id=21, job_type=_todo_job_type(), agent_task_id=99,
+    )
+    seen: list[tuple[str, object]] = []
+
+    async def fake_run_tool_call(function_args: str, context=None):
+        seen.append((context.tool_name, context.schedule_job))
+        return {"success": True, "message": "ok"}
+
+    monkeypatch.setattr(funcToolService, "run_tool_call", fake_run_tool_call)
+    await piToolBridgeService.execute_tool(
+        run_id="run-todo", lease_epoch=1, tool_call_id="c1", tool_name="finish_action", args={},
+    )
+
+    tool_name, job = seen[0]
+    assert tool_name == "finish_action"
+    assert job is not None, "schedule_job 不能是 None"
+    assert job.job_type == _todo_job_type()
+    assert job.task_data["agent_task_id"] == 99
+    piToolBridgeService.reset()
+
+
+@pytest.mark.asyncio
+async def test_room_message_job_type_defaults_correctly(monkeypatch: pytest.MonkeyPatch) -> None:
+    """房间轮次的工具上下文也要能还原 job_type，不能被误判成协作任务。"""
+    from service import piToolBridgeService, funcToolService
+
+    piToolBridgeService.reset()
+    piToolBridgeService.register_run(
+        "run-room", agent_id=7, team_id=3, lease_epoch=1, room_id=5, job_id=22,
+    )
+    captured: list[object] = []
+
+    async def fake_run_tool_call(function_args: str, context=None):
+        captured.append(context.schedule_job)
+        return {"success": True, "message": "ok"}
+
+    monkeypatch.setattr(funcToolService, "run_tool_call", fake_run_tool_call)
+    await piToolBridgeService.execute_tool(
+        run_id="run-room", lease_epoch=1, tool_call_id="c1", tool_name="send_chat_msg", args={},
+    )
+    job = captured[0]
+    assert job is not None
+    from constants import ScheduleJobType
+
+    assert job.job_type == ScheduleJobType.ROOM_MESSAGE
+    piToolBridgeService.reset()
+
+
+def test_turn_prompt_requires_injected_content() -> None:
+    """Pi 路径的提示词由 AgentTurnRunner 注入 history，驱动只取最后一条 USER。
+
+    回归点：此前 Pi 分支没有注入任务提示词，驱动会取到上一轮的旧房间消息。
+    """
+    from constants import OpenaiApiRole
+
+    driver = _make_driver([
+        _HistoryItem(OpenaiApiRole.USER, "上一轮的旧消息"),
+        _HistoryItem(OpenaiApiRole.USER, "本轮的协作任务通知"),
+    ])
+    assert driver._build_turn_prompt(_make_job()) == "本轮的协作任务通知"
+
+
+@pytest.mark.asyncio
+async def test_timeout_triggers_abort(monkeypatch: pytest.MonkeyPatch) -> None:
+    """等待超时必须主动中止运行时。
+
+    否则 Node 里的循环继续跑，而工具上下文已被清理：后续工具全部被拒，
+    形成「Python 认为失败、Node 仍在产生副作用」的不一致。
+    """
+    from constants import OpenaiApiRole
+    from service.agentService.driver.piRuntimeClient import PiRuntimeError
+
+    # 必须有可用的本轮提示词，否则驱动会在发起 run 之前就返回。
+    driver = _make_driver([_HistoryItem(OpenaiApiRole.USER, "本轮提示")])
+    aborted: list[tuple[str, str]] = []
+
+    class _FakeClient:
+        async def ensure_session(self, **_kwargs):
+            return "pisess-x"
+
+        async def start_run(self, **_kwargs):
+            return {"status": "accepted"}
+
+        async def wait_run(self, run_id, timeout_seconds=0):
+            raise PiRuntimeError("超时")
+
+        async def abort_run(self, run_id, reason):
+            aborted.append((run_id, reason))
+            return {"status": "cancellation_accepted"}
+
+    driver._client = _FakeClient()  # type: ignore[assignment]
+
+    from service import piToolBridgeService
+
+    with pytest.raises(PiRuntimeError):
+        await driver.run_task_turn(_make_job(), 1)
+
+    assert len(aborted) == 1
+    assert aborted[0][0] == "job-11-a1"
+    # 中止后运行上下文必须清理干净
+    assert piToolBridgeService._runs.get("job-11-a1") is None
+
+
+def _todo_job_type():
+    """协作任务类型的枚举值；单独取一次避免多处重复导入。"""
+    from constants import ScheduleJobType
+
+    return ScheduleJobType.TODO_TASK
+
+
+@pytest.mark.asyncio
+async def test_settle_closes_host_active_turn(monkeypatch: pytest.MonkeyPatch) -> None:
+    """结算后必须关闭宿主侧的 active turn。
+
+    回归点：Pi 的工具结果不经过 host 循环，不打 ROOM_TURN_FINISH。不补这一条，
+    `has_active_turn()` 会一直为真，后续每一轮都被当成"续跑上一轮"而不注入新消息，
+    表现为 Agent 一直重复上一轮内容（真实服务上复现过）。
+    """
+    from service.agentService.driver import piDriver as pi_driver_module  # noqa: F401
+
+    closed: list[str] = []
+
+    class _History:
+        """同时提供"可迭代出本轮提示词"与 close_active_turn 两件事。"""
+
+        def __iter__(self):
+            from constants import OpenaiApiRole
+
+            return iter([_HistoryItem(OpenaiApiRole.USER, "本轮提示")])
+
+        async def close_active_turn(self, note: str) -> None:
+            closed.append(note)
+
+    host = _FakeHost([])
+    host._history = _History()  # type: ignore[assignment]
+
+    from constants import DriverType
+    from service.agentService.driver.base import AgentDriverConfig
+    from service.agentService.driver.piDriver import PiAgentDriver
+    from service.agentService.driver.piRuntimeClient import PiRunResult
+
+    driver = PiAgentDriver(
+        host,  # type: ignore[arg-type]
+        AgentDriverConfig(driver_type=DriverType.PI, options={"team_id": 3}),
+    )
+
+    class _Client:
+        async def ensure_session(self, **_kwargs):
+            return "pisess-x"
+
+        async def start_run(self, **_kwargs):
+            return {"status": "accepted"}
+
+        async def wait_run(self, run_id, timeout_seconds=0):
+            return PiRunResult(run_id=run_id, status="SUCCEEDED", business_completed=True)
+
+    driver._client = _Client()  # type: ignore[assignment]
+    await driver.run_task_turn(_make_job(), 1)
+
+    assert len(closed) == 1
+    assert "Pi Runtime" in closed[0]
+
+
+@pytest.mark.asyncio
+async def test_settle_closes_turn_even_on_failure(monkeypatch: pytest.MonkeyPatch) -> None:
+    """失败路径也要关闭，否则一次失败会让该 Agent 永远停在"有未完成 turn"。"""
+    closed: list[str] = []
+
+    class _History:
+        """失败路径同样需要一条可用的本轮提示词。"""
+
+        def __iter__(self):
+            from constants import OpenaiApiRole
+
+            return iter([_HistoryItem(OpenaiApiRole.USER, "本轮提示")])
+
+        async def close_active_turn(self, note: str) -> None:
+            closed.append(note)
+
+    host = _FakeHost([])
+    host._history = _History()  # type: ignore[assignment]
+
+    from constants import DriverType
+    from service.agentService.driver.base import AgentDriverConfig
+    from service.agentService.driver.piDriver import PiAgentDriver
+    from service.agentService.driver.piRuntimeClient import PiRunResult
+
+    driver = PiAgentDriver(
+        host,  # type: ignore[arg-type]
+        AgentDriverConfig(driver_type=DriverType.PI, options={"team_id": 3}),
+    )
+
+    class _Client:
+        async def ensure_session(self, **_kwargs):
+            return "pisess-x"
+
+        async def start_run(self, **_kwargs):
+            return {"status": "accepted"}
+
+        async def wait_run(self, run_id, timeout_seconds=0):
+            return PiRunResult(run_id=run_id, status="FAILED", business_completed=False, error="boom")
+
+    driver._client = _Client()  # type: ignore[assignment]
+    with pytest.raises(Exception):
+        await driver.run_task_turn(_make_job(), 1)
+    assert len(closed) == 1

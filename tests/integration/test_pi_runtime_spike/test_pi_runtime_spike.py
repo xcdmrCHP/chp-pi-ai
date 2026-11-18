@@ -58,10 +58,20 @@ class _FakeHost:
         self.gt_agent = type("GtAgent", (), {"id": 1, "name": "spike-agent"})()
         self.system_prompt = "你是验证用的 Agent。"
         self.agent_workdir = str(REPO_ROOT)
-        # 贴近真实 AgentHistoryStore：可迭代的 history item，每条带 .role 与 .message.content。
+        # 贴近真实 AgentHistoryStore：可迭代的 history item + close_active_turn。
+        # 后者是 Pi 驱动结算后必须调用的（否则调度侧会一直认为"上一轮没结束"）。
         message = type("Msg", (), {"content": user_prompt})()
         item = type("Item", (), {"role": "user", "message": message})()
-        self._history = type("History", (), {"__iter__": lambda _self: iter([item])})()
+        closed: list[str] = []
+
+        async def _close(note: str) -> None:
+            closed.append(note)
+
+        self.closed_turns = closed
+        self._history = type("History", (), {
+            "__iter__": lambda _self: iter([item]),
+            "close_active_turn": staticmethod(_close),
+        })()
         self.tool_registry = type("Registry", (), {})()
 
 

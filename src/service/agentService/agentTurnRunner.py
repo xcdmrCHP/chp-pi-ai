@@ -9,7 +9,7 @@ import json
 import logging
 import time
 from dataclasses import dataclass, field
-from typing import Awaitable, Callable, List
+from typing import Any, Awaitable, Callable, List
 
 from constants import (
     AgentActivityStatus, AgentActivityType,
@@ -126,7 +126,7 @@ class AgentTurnRunner:
         self._prompt_refresh_fn: Callable[[], Awaitable[str]] | None = prompt_refresh_fn
         self._history: AgentHistoryStore = AgentHistoryStore(gt_agent.id or 0)
         self.tool_registry: AgentToolRegistry = AgentToolRegistry()
-        self.driver = build_agent_driver(self, driver_config or AgentDriverConfig(driver_type=DriverType.NATIVE))
+        self.driver = build_agent_driver(self, driver_config or AgentDriverConfig(driver_type=DriverType.PI))
         self._current_room: ChatRoom | None = None
         self._current_job: GtScheduleJob | None = None
         # 手动 compact 的互斥标志。手动 compact 是**唯一**会「整体覆盖 _items」
@@ -372,27 +372,7 @@ class AgentTurnRunner:
 
                 if not self._history.has_active_turn():
                     if is_todo_task:
-                        task_prompt = promptBuilder.build_todo_task_turn_prompt(
-                            task_id=agent_task.id,
-                            title=agent_task.title,
-                            description=agent_task.description,
-                            status_value=agent_task.status.value,
-                            has_reviewer=agent_task.reviewer_id is not None,
-                            # 取消权限单一口径见 `taskService.can_cancel`（创建人或验收人）。
-                            can_cancel=taskService.can_cancel(agent_task, self.gt_agent.id),
-                            latest_event=await self._build_latest_task_event_line(agent_task.id),
-                        )
-                        await self._history.append_history_message(GtAgentHistory.build(
-                            AgentMessage(role=OpenaiApiRole.USER, content=task_prompt),
-                            tags=[AgentHistoryTag.ROOM_TURN_BEGIN],
-                        ))
-                        await agentActivityService.add_activity(
-                            gt_agent=self.gt_agent,
-                            activity_type=AgentActivityType.TASK_RECEIVED,
-                            status=AgentActivityStatus.SUCCEEDED,
-                            detail=agent_task.title,
-                            metadata=self._base_metadata(),
-                        )
+                        await self._inject_task_turn_prompt(agent_task)
                     else:
                         synced_count = await self.collect_room_messages(room, as_update=False)
                         if synced_count == 0:
@@ -410,7 +390,24 @@ class AgentTurnRunner:
                     await self._wake_next_turn_if_unread(room)
 
             else:
-                synced_count = 1 if is_todo_task else await self.collect_room_messages(room, as_update=False)
+                # 非宿主管循环的驱动（Pi）：本轮提示词必须在这里构造好，交给驱动执行。
+                # 之前这段逻辑只在 host_managed_turn_loop=True 分支里，导致 Pi 驱动取到
+                # 的是上一轮的旧消息、且没有"无新消息就跳过"的守卫（会把同一轮重放一遍）。
+                # 此处**不检查** `has_active_turn()`：那个判断服务于宿主循环的"续跑"语义，
+                # 而 Pi 的续跑由它自己的 session 承载。按宿主语义判断会把每一轮都当成续跑，
+                # 结果是不注入新消息、Agent 重复上一轮内容（真实验收时踩到过）。
+                if is_todo_task:
+                    await self._inject_task_turn_prompt(agent_task)
+                    synced_count = 1
+                else:
+                    synced_count = await self.collect_room_messages(room, as_update=False)
+                    if synced_count == 0:
+                        logger.info(
+                            f"无新消息，自动跳过本轮: {self.gt_agent.name}(agent_id={self.gt_agent.id}), room={room.name}"
+                        )
+                        await room.handle_finish_request(self.gt_agent.id)
+                        await self._wake_next_turn_if_unread(room)
+                        return
                 await self.driver.run_task_turn(job, synced_count)
 
         except asyncio.CancelledError:
@@ -420,6 +417,35 @@ class AgentTurnRunner:
         finally:
             self._current_room = None
             self._current_job = None
+
+    async def _inject_task_turn_prompt(self, agent_task: Any) -> None:
+        """把协作任务通知写入 history 并记录一条「收到任务」活动。
+
+        抽成方法是因为两条执行路径都要用它：宿主管循环的驱动在 `_run_turn_loop` 前注入，
+        非宿主管循环的驱动（Pi）在 `run_task_turn` 前注入。分开写两份必然分叉 ——
+        之前 Pi 路径根本没有注入，取到的是上一轮的旧消息。
+        """
+        task_prompt = promptBuilder.build_todo_task_turn_prompt(
+            task_id=agent_task.id,
+            title=agent_task.title,
+            description=agent_task.description,
+            status_value=agent_task.status.value,
+            has_reviewer=agent_task.reviewer_id is not None,
+            # 取消权限单一口径见 `taskService.can_cancel`（创建人或验收人）。
+            can_cancel=taskService.can_cancel(agent_task, self.gt_agent.id),
+            latest_event=await self._build_latest_task_event_line(agent_task.id),
+        )
+        await self._history.append_history_message(GtAgentHistory.build(
+            AgentMessage(role=OpenaiApiRole.USER, content=task_prompt),
+            tags=[AgentHistoryTag.ROOM_TURN_BEGIN],
+        ))
+        await agentActivityService.add_activity(
+            gt_agent=self.gt_agent,
+            activity_type=AgentActivityType.TASK_RECEIVED,
+            status=AgentActivityStatus.SUCCEEDED,
+            detail=agent_task.title,
+            metadata=self._base_metadata(),
+        )
 
     async def collect_room_messages(self, room: ChatRoom, *, as_update: bool) -> int:
         """统一的房间消息收取入口：拉取未读 → 过滤自身 → 构造 prompt 写入 history。

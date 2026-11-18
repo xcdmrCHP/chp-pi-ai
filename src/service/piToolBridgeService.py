@@ -24,6 +24,8 @@ import logging
 from dataclasses import dataclass, field
 from typing import Any
 
+from constants import ScheduleJobType
+from model.dbModel.gtScheduleJob import GtScheduleJob
 from service import funcToolService, roomService
 from service.roomService import ToolCallContext
 
@@ -46,6 +48,12 @@ class PiRunContext:
     lease_epoch: int
     room_id: int | None = None
     job_id: int | None = None
+    # 调度类型与协作任务 id：`finish_action` 要靠它们判断"这是不是协作任务"。
+    # 之前只传 job_id、工具上下文里 schedule_job=None，导致协作任务的收尾校验被整段跳过。
+    # 存枚举本身而不是字符串：ScheduleJobType 是 auto() 枚举，value 是整数，
+    # 转成 str 再解析会丢类型（"2" 无法回推成成员），协作任务因此被误判成房间轮次。
+    job_type: ScheduleJobType = ScheduleJobType.ROOM_MESSAGE
+    agent_task_id: int | None = None
     # 已返回给模型的工具结论，键为 tool_call_id。
     results: dict[str, "PiToolResult"] = field(default_factory=dict)
 
@@ -72,6 +80,8 @@ def register_run(
     lease_epoch: int,
     room_id: int | None = None,
     job_id: int | None = None,
+    job_type: ScheduleJobType = ScheduleJobType.ROOM_MESSAGE,
+    agent_task_id: int | None = None,
 ) -> PiRunContext:
     """登记一次运行。重复登记同一 run_id 视为同一运行（幂等）。"""
     existing = _runs.get(run_id)
@@ -84,6 +94,8 @@ def register_run(
         lease_epoch=lease_epoch,
         room_id=room_id,
         job_id=job_id,
+        job_type=job_type,
+        agent_task_id=agent_task_id,
     )
     _runs[run_id] = context
     return context
@@ -208,6 +220,32 @@ async def execute_tool(
     return outcome
 
 
+def _build_tool_call_context(context: PiRunContext, tool_name: str) -> ToolCallContext:
+    """还原工具调用所需的业务上下文。
+
+    必须带上 `schedule_job`：`finish_action` 用它判断当前是不是协作任务，
+    从而决定要不要校验任务状态。传 None 会让协作任务被当成普通房间轮次直接放行。
+    """
+    room = roomService.get_room(context.room_id) if context.room_id is not None else None
+    job = None
+    if context.job_id is not None:
+        # 只填工具真正会读的字段，不查库：job 可能已在前一刻被清理，
+        # 而这里只需要 job_type 与 task_data 两项事实。
+        job = GtScheduleJob(
+            id=context.job_id,
+            agent_id=context.agent_id,
+            job_type=context.job_type,
+            task_data={"agent_task_id": context.agent_task_id} if context.agent_task_id else {"room_id": context.room_id},
+        )
+    return ToolCallContext(
+        agent_id=context.agent_id,
+        team_id=context.team_id,
+        chat_room=room,
+        tool_name=tool_name,
+        schedule_job=job,
+    )
+
+
 async def _execute_func_tool(
     context: PiRunContext,
     tool_name: str,
@@ -219,15 +257,7 @@ async def _execute_func_tool(
     复用现有工具实现，而不是在 Pi 侧另写一套：团队权限、房间状态、任务状态机
     这些校验必须只有一份，否则两个驱动会走出不同行为。
     """
-    room = roomService.get_room(context.room_id) if context.room_id is not None else None
-    tool_context = ToolCallContext(
-        agent_id=context.agent_id,
-        team_id=context.team_id,
-        chat_room=room,
-        tool_name=tool_name,
-        # job 对象由 driver 侧另行补全；工具实现目前只读 `agent_id`/`chat_room`。
-        schedule_job=None,
-    )
+    tool_context = _build_tool_call_context(context, tool_name)
     payload = await funcToolService.run_tool_call(
         json.dumps(args, ensure_ascii=False),
         tool_context,
@@ -250,14 +280,7 @@ async def _execute_finish_action(context: PiRunContext, args: dict[str, Any]) ->
 
     单独走一条路径而不是复用通用分支，是因为只有它的返回值决定 run 的结算状态。
     """
-    room = roomService.get_room(context.room_id) if context.room_id is not None else None
-    tool_context = ToolCallContext(
-        agent_id=context.agent_id,
-        team_id=context.team_id,
-        chat_room=room,
-        tool_name=_FINISH_TOOL_NAME,
-        schedule_job=None,
-    )
+    tool_context = _build_tool_call_context(context, _FINISH_TOOL_NAME)
     payload = await funcToolService.run_tool_call(
         json.dumps(args, ensure_ascii=False),
         tool_context,

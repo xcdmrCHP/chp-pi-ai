@@ -320,6 +320,23 @@ class AgentHistoryStore:
             return self.get_first_pending_tool_call() is None
         return False
 
+    async def close_active_turn(self, note: str) -> None:
+        """给当前 active turn 补一条 ROOM_TURN_FINISH，把这一轮标记为已结束。
+
+        为什么需要它：Pi 驱动的工具执行发生在 Node 侧（经工具桥回调），不经过
+        `_run_tool_to_item`，因此不会像宿主循环那样在工具结果上打这个 tag。
+        不补的话 `has_active_turn()` 会一直为真，调度侧会把后续每一轮都当成
+        "续跑上一轮"而不注入新消息 —— 表现为 Agent 一直重复上一轮的内容。
+
+        只在确实存在 active turn 时写入，避免无谓地追加空记录。
+        """
+        if self.get_current_turn_start_index() is None:
+            return
+        await self.append_history_message(GtAgentHistory.build(
+            AgentMessage(role=OpenaiApiRole.USER, content=note),
+            tags=[AgentHistoryTag.ROOM_TURN_FINISH],
+        ))
+
     async def finalize_cancel_turn(self) -> None:
         """取消当前 active turn：将 INIT 占位填充为 CANCELLED，补写缺失的 TOOL 记录，追加 ROOM_TURN_FINISH。
 

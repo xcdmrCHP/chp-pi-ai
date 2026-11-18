@@ -10,6 +10,7 @@ import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { createModels, createProvider, type JsonObject, type Model, type MutableModels } from "@earendil-works/pi-ai";
 import { openAICompletionsApi } from "@earendil-works/pi-ai/api/openai-completions.lazy";
+import { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { fauxProvider, fauxAssistantMessage, fauxToolCall, type FauxProviderHandle } from "@earendil-works/pi-ai/providers/faux";
 import type { RuntimeConfig } from "../security/runtimePolicy.js";
 
@@ -18,6 +19,15 @@ export interface ResolvedModel {
   readonly model: Model<string>;
   /** fake 模式下用于编排脚本化回复；real 模式为 undefined。 */
   readonly faux?: FauxProviderHandle;
+  /**
+   * real 模式下的会话模型运行时。
+   *
+   * AgentSession 通过它解析鉴权并发起请求；fake 模式为 undefined（faux provider 不是
+   * 标准 API，无法注册进 ModelRuntime），此时执行器退回裸 Agent 跑契约验证。
+   */
+  readonly modelRuntime?: ModelRuntime;
+  /** 模型标识，写进健康检查与事件，便于核对"这次用的到底是哪个模型"。 */
+  readonly ref: string;
 }
 
 /**
@@ -117,6 +127,47 @@ function loadCustomProvider(config: RuntimeConfig): CustomProviderConfig | undef
  * 直接把 apiKey 写进 `resolve()` 的返回值，而不是依赖环境变量：
  * 多个 Provider 共用进程时，环境变量方式会互相覆盖。
  */
+/**
+ * 把解析出的 Provider 注册进 ModelRuntime。
+ *
+ * real 模式必须走 ModelRuntime：AgentSession 用它解析鉴权并发起请求。
+ * 这里显式注册而不是依赖默认的 `~/.pi/agent/models.json` 自动加载，
+ * 是为了让"用哪个端点、哪把密钥"只由本进程的配置决定。
+ */
+async function buildModelRuntime(custom: CustomProviderConfig): Promise<ModelRuntime> {
+  const runtime = await ModelRuntime.create({
+    // 不自动读用户目录的模型清单与凭据：配置来源必须单一，否则排查时说不清用了哪份。
+    modelsPath: null,
+    refreshOnCreate: false,
+  });
+  runtime.registerProvider(custom.providerId, {
+    name: custom.providerId,
+    baseUrl: custom.baseUrl,
+    apiKey: custom.apiKey,
+    api: custom.api as "openai-completions",
+    models: [
+      {
+        id: custom.entry.id,
+        name: custom.entry.name ?? custom.entry.id,
+        reasoning: custom.entry.reasoning ?? false,
+        input: ["text"],
+        contextWindow: custom.entry.contextWindow ?? 128_000,
+        maxTokens: custom.entry.maxTokens ?? 8_192,
+        cost: {
+          input: custom.entry.cost?.input ?? 0,
+          output: custom.entry.cost?.output ?? 0,
+          cacheRead: custom.entry.cost?.cacheRead ?? 0,
+          cacheWrite: custom.entry.cost?.cacheWrite ?? 0,
+        },
+      },
+    ],
+  });
+  // 注册 provider 只定义端点与模型清单；**鉴权另设**。
+  // 不调这一步时 AgentSession 会以「No API key found」失败（真实运行踩到过）。
+  await runtime.setRuntimeApiKey(custom.providerId, custom.apiKey);
+  return runtime;
+}
+
 function buildCustomProvider(custom: CustomProviderConfig): { provider: ReturnType<typeof createProvider>; modelId: string } {
   if (custom.api !== "openai-completions") {
     throw new Error(`暂只支持 openai-completions 协议，当前为 ${custom.api}`);
@@ -162,7 +213,7 @@ export async function resolveModel(config: RuntimeConfig): Promise<ResolvedModel
   if (config.modelMode === "fake") {
     const faux = fauxProvider();
     models.setProvider(faux.provider);
-    return { models, model: faux.getModel(), faux };
+    return { models, model: faux.getModel(), faux, ref: "faux/faux" };
   }
 
   // 自定义端点优先：给出 model_ref 就按 models.json 装配，不再查内置 provider。
@@ -174,7 +225,8 @@ export async function resolveModel(config: RuntimeConfig): Promise<ResolvedModel
     if (!model) {
       throw new Error(`自定义 provider 装配失败: ${built.provider.id}/${built.modelId}`);
     }
-    return { models, model };
+    const modelRuntime = await buildModelRuntime(custom);
+    return { models, model, modelRuntime, ref: `${built.provider.id}/${built.modelId}` };
   }
 
   const moduleName = PROVIDER_MODULES[config.provider];
@@ -192,7 +244,7 @@ export async function resolveModel(config: RuntimeConfig): Promise<ResolvedModel
   if (!model) {
     throw new Error(`模型不存在: ${config.provider}/${config.model}`);
   }
-  return { models, model };
+  return { models, model, ref: `${config.provider}/${config.model}` };
 }
 
 /**

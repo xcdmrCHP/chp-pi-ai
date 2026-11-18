@@ -161,8 +161,11 @@ class PiAgentDriver(AgentDriver):
 
         run_id = self._build_run_id(job)
         lease_epoch = self._lease_epoch(job)
-        room_id = (job.task_data or {}).get("room_id")
+        task_data = job.task_data or {}
+        room_id = task_data.get("room_id")
         # 先登记业务上下文，运行时的工具回调才有归属可查。
+        # job_type 与 agent_task_id 必须一并传：`finish_action` 靠它们判断协作任务，
+        # 缺失时会把「任务还没做完」的收尾误判为合法结束。
         piToolBridgeService.register_run(
             run_id,
             agent_id=self.host.gt_agent.id,
@@ -170,8 +173,11 @@ class PiAgentDriver(AgentDriver):
             lease_epoch=lease_epoch,
             room_id=room_id,
             job_id=job.id,
+            job_type=job.job_type,
+            agent_task_id=task_data.get("agent_task_id"),
         )
         self._active_run_id = run_id
+        result: PiRunResult | None = None
         try:
             session_ref = await self._client.ensure_session(
                 agent_id=self.host.gt_agent.id,
@@ -187,13 +193,41 @@ class PiAgentDriver(AgentDriver):
                 backend_base_url=self._backend_base_url,
             )
             result = await self._client.wait_run(run_id, timeout_seconds=_RUN_TIMEOUT_SECONDS)
+        except Exception:
+            # 等待超时/中断时必须主动让运行时停下：否则 Node 里的循环还在跑，
+            # 而下面 finally 已经清掉了工具上下文，后续工具调用只会全部被拒，
+            # 留下"Python 认为失败、Node 还在产生副作用"的不一致状态。
+            await self._abort_quietly(run_id, "Python 侧等待超时或中断")
+            raise
         finally:
             self._active_run_id = None
             # 无论成功失败都清理：残留上下文会让后续 run 复用过期租约。
             piToolBridgeService.forget_run(run_id)
 
         self.last_run_result = result
-        await self._settle(job, result)
+        try:
+            await self._settle(job, result)
+        finally:
+            # 无论成功失败都关闭宿主侧的 active turn：
+            # Pi 的工具结果不经过 host 循环，不打 ROOM_TURN_FINISH，不补这一条
+            # 之后每一轮都会被当成"续跑上一轮"而不再注入新消息。
+            await self.host._history.close_active_turn(  # noqa: SLF001 - host 协议暴露该属性
+                "本轮已由 Pi Runtime 执行完毕，以下一条新消息为起点。"
+            )
+
+    async def _abort_quietly(self, run_id: str, reason: str) -> None:
+        """请求中止运行，失败只记日志。
+
+        这里不能把中止失败抛给调用方：调用方已经在处理"本轮失败"，
+        再叠一层网络异常只会掩盖原始原因。
+        """
+        if self._client is None:
+            return
+        try:
+            reply = await self._client.abort_run(run_id, reason)
+            logger.warning("[PI] 已请求中止运行: run_id=%s reply=%s", run_id, reply.get("status"))
+        except Exception:
+            logger.exception("[PI] 请求中止运行失败: run_id=%s", run_id)
 
     async def _settle(self, job: GtScheduleJob, result: PiRunResult) -> None:
         """按「运行成功 + 业务完成」双重条件结算，不满足则抛错。"""

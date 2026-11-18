@@ -15,6 +15,15 @@ export interface ToolExecutionReply {
   readonly resultText: string;
 }
 
+/** 单次工具调用的业务回执，按 toolCallId 记录后再参与结算。 */
+export interface ToolReceipt {
+  readonly toolName: string;
+  /** Python 业务侧是否认可"本轮可以结束"。`duplicate` 会保留首次的真实值。 */
+  readonly completed: boolean;
+  readonly isError: boolean;
+  readonly message?: string;
+}
+
 export interface ToolBridgeOptions {
   readonly backendBaseUrl: string;
   readonly runId: string;
@@ -130,8 +139,17 @@ function toAgentResult(reply: ToolExecutionReply): AgentToolResult<{ status: str
   };
 }
 
-/** 把 Python 下发的 schema 逐个包装成 Pi 的 AgentTool。 */
-export function buildToolBridge(options: ToolBridgeOptions, schemas: readonly ToolSchema[]): AgentTool<any>[] {
+/**
+ * 把 Python 下发的 schema 逐个包装成 Pi 的 AgentTool。
+ *
+ * `onReceipt` 让运行时在结算时使用**业务回执**而不是 `isError`：
+ * `duplicate` 既不是错误也不是完成，仅凭 isError 会把"首次失败 + 重放"判成成功。
+ */
+export function buildToolBridge(
+  options: ToolBridgeOptions,
+  schemas: readonly ToolSchema[],
+  onReceipt?: (toolCallId: string, receipt: ToolReceipt) => void,
+): AgentTool<any>[] {
   return schemas.map((schema) => {
     const fn = schema.function;
     const tool: AgentTool<any> = {
@@ -142,6 +160,12 @@ export function buildToolBridge(options: ToolBridgeOptions, schemas: readonly To
       execute: async (toolCallId: string, params: unknown) => {
         const args = (params ?? {}) as Record<string, unknown>;
         const reply = await executeOnBackend(options, toolCallId, fn.name, args);
+        onReceipt?.(toolCallId, {
+          toolName: fn.name,
+          completed: reply.completed === true,
+          isError: reply.status === "error" || reply.status === "rejected",
+          message: reply.message,
+        });
         return toAgentResult(reply);
       },
     };

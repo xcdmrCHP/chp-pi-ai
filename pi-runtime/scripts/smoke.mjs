@@ -167,6 +167,9 @@ async function main() {
 
     const abort = await (await fetch(`${base}/internal/v1/runs/${runId}/abort`, { method: "POST", headers: auth, body: JSON.stringify({ reason: "smoke" }) })).json();
     check("结算后 abort 回执 settled", abort.status === "settled", `实际=${abort.status}`);
+    // 结算后的取消意图不应改写已完成运行的终态。
+    const afterAbort = await (await fetch(`${base}/internal/v1/runs/${runId}`, { headers: auth })).json();
+    check("结算后 abort 不改写终态", afterAbort.status === "SUCCEEDED", `实际=${afterAbort.status}`);
 
     const unknownRun = await fetch(`${base}/internal/v1/runs/no-such-run/steer`, { method: "POST", headers: auth, body: JSON.stringify({ message: "x", idempotency_key: "k2" }) });
     check("未知 run 的 steer 返回 404", unknownRun.status === 404);

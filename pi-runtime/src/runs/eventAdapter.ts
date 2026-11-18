@@ -6,7 +6,14 @@
  * 升级 SDK 时只需要改这个文件并跑契约测试。
  */
 
-import type { AgentEvent } from "@earendil-works/pi-agent-core";
+import type { AgentSessionEvent } from "@earendil-works/pi-coding-agent";
+
+/**
+ * 适配器的输入是 `AgentSession` 事件，它比裸 `Agent` 多出会话级事件
+ * （settled、压缩、队列变化等）。用结构化窄类型而不是 import 具体事件类型，
+ * 是为了让 SDK 小版本新增字段时不至于编译失败。
+ */
+type SessionEvent = AgentSessionEvent & Record<string, unknown>;
 
 /** 落库并广播的 run 事件。`seq` 由 Runtime 单调分配，供断线重连补齐。 */
 export interface RunEvent {
@@ -71,7 +78,7 @@ export class EventAdapter {
   }
 
   /** 把 Pi 的原始事件映射成平台事件。返回 undefined 表示该事件不需要落库。 */
-  adapt(piEvent: AgentEvent): RunEvent | undefined {
+  adapt(piEvent: SessionEvent): RunEvent | undefined {
     switch (piEvent.type) {
       case "agent_start":
         return this.append("run.agent_start", {});
@@ -96,6 +103,23 @@ export class EventAdapter {
           toolCallId: (piEvent as { toolCallId?: string }).toolCallId ?? "",
           isError: Boolean((piEvent as { isError?: boolean }).isError),
         });
+      case "agent_settled":
+        // 会话彻底settle：不再有自动重试、压缩或排队续跑。
+        return this.append("run.agent_settled", {
+          aborted: Boolean((piEvent as { aborted?: boolean }).aborted),
+        });
+      case "compaction_start":
+        return this.append("run.compaction_start", {
+          reason: String((piEvent as { reason?: string }).reason ?? ""),
+        });
+      case "queue_update": {
+        // 只记数量：队列内容是模型输入的一部分，不进事件表。
+        const queue = piEvent as unknown as { steering?: readonly string[]; followUp?: readonly string[] };
+        return this.append("run.queue_update", {
+          steering: queue.steering?.length ?? 0,
+          followUp: queue.followUp?.length ?? 0,
+        });
+      }
       case "agent_end": {
         const messages = Array.isArray(piEvent.messages) ? piEvent.messages : [];
         return this.append("run.agent_end", { messageCount: messages.length });
