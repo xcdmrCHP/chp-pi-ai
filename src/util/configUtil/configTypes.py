@@ -82,7 +82,8 @@ class AgentPreset(BaseModel):
     i18n: I18nData | None = None  # 多语言数据，含 display_name
     role_template: str  # Name of the RoleTemplate to use in config import/export
     model: Optional[str] = None  # 覆盖 RoleTemplate.model
-    driver: DriverType = DriverType.TSP
+    # Pi-only：配置未显式给 driver 时用 PI；旧值（native/tsp/claude_sdk）由 factory 明确拒绝。
+    driver: DriverType = DriverType.PI
     allow_tools: List[str] | None = None
     allow_skills: List[str] | None = None
 

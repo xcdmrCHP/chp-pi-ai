@@ -18,7 +18,7 @@ ERROR_DRIVER_NOT_SUPPORT_CONTAINER = "driver_not_support_container"
 
 @dataclass
 class AgentDriverConfig:
-    driver_type: DriverType = DriverType.NATIVE
+    driver_type: DriverType = DriverType.PI
     options: dict[str, Any] = field(default_factory=dict)
 
 

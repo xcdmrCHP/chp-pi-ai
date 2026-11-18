@@ -110,19 +110,19 @@ def test_every_advertised_container_tool_is_resolvable_by_name():
         assert funcToolService.get_func_tool(tool_name) is not None, tool_name
 
 
-def test_tsp_driver_is_the_only_driver_requesting_container_tools():
-    """只有 TSP driver 请求容器工具。
+def test_no_driver_currently_exposes_container_tools():
+    """当前没有任何驱动暴露容器工具。
 
-    如果哪天别的 driver 也传 `include_container_tools=True`，容器工具会出现在
-    不经过 gtsp 的驱动上——点了「进入容器」其实什么也没切，比不提供更糟。
+    Pi-only 后容器执行没有驱动入口（TSP 驱动已删除），容器工具仍保留在
+    `funcToolService` 里，等 Pi 接入容器执行时再启用。
+
+    这里锁定的是「不要偷偷暴露」：容器工具出现在不支持切换执行环境的驱动上，
+    用户点「进入容器」会以为切了，实际命令仍打在宿主。
     """
-    from service.agentService.driver import claudeSdkDriver, nativeDriver, tspDriver
+    from service.agentService.driver import piDriver
 
-    for module in (nativeDriver, claudeSdkDriver):
-        src = inspect.getsource(module)
-        assert "include_container_tools=True" not in src, f"{module.__name__} 不应暴露容器工具"
-
-    assert "include_container_tools=True" in inspect.getsource(tspDriver)
+    src = inspect.getsource(piDriver)
+    assert "include_container_tools=True" not in src, "Pi 驱动不应暴露容器工具"
 
 
 # ---------------------------------------------------------------------------

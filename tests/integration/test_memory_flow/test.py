@@ -153,7 +153,7 @@ def _make_runner(system_prompt: str, prompt_refresh_fn=None) -> AgentTurnRunner:
     return AgentTurnRunner(
         gt_agent=gt_agent,
         system_prompt=system_prompt,
-        driver_config=AgentDriverConfig(driver_type=DriverType.NATIVE),
+        driver_config=AgentDriverConfig(driver_type=DriverType.PI),
         prompt_refresh_fn=prompt_refresh_fn,
     )
 

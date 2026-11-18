@@ -94,7 +94,7 @@ class TeamAgentUpdateItem(BaseModel):
     name: str
     role_template_id: int
     model: str = ""
-    driver: DriverType = DriverType.NATIVE
+    driver: DriverType = DriverType.PI
 
 
 class UpdateTeamRequest(BaseModel):

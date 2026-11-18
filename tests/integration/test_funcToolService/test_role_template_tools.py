@@ -379,7 +379,7 @@ class TestRoleTemplateTools(ServiceTestCase):
             name="charlie",
             role_template_name="agent_writer",
             model="gpt-4.1-mini",
-            driver="native",
+            driver="pi",
             allow_tools=["Category:Read", "list_dir"],
             i18n={"display_name": {"zh-CN": "查理", "en": "Charlie"}},
             _context=ctx,
@@ -388,7 +388,7 @@ class TestRoleTemplateTools(ServiceTestCase):
             name="charlie",
             role_template_name="agent_writer",
             model="gpt-4.1",
-            driver="claude_sdk",
+            driver="pi",
             allow_tools=["Category:Read"],
             i18n={"display_name": {"zh-CN": "高级查理", "en": "Senior Charlie"}},
             overwrite_existing=True,
@@ -405,7 +405,7 @@ class TestRoleTemplateTools(ServiceTestCase):
         assert detail.employ_status == EmployStatus.OFF_BOARD
         assert detail.role_template_id == create_result["agent"]["role_template_id"]
         assert detail.model == "gpt-4.1"
-        assert detail.driver.value == "claude_sdk"
+        assert detail.driver.value == "pi"
         assert detail.allow_tools == ["Category:Read"]
         assert detail.i18n["display_name"]["zh-CN"] == "高级查理"
 

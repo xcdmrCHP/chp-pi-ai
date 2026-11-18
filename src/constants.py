@@ -165,11 +165,14 @@ class EmployStatus(EnhanceEnum):
 
 class DriverType(EnhanceEnum):
     # 对外 API/配置约定使用固定小写字符串，不使用 auto()。
-    NATIVE = "native"           # 原生 OpenAI API 驱动
-    CLAUDE_SDK = "claude_sdk"   # Claude Agent SDK 驱动
-    TSP = "tsp"                 # TSP 协议驱动
-    # Pi Runtime 驱动：模型对话与工具循环在独立 Node 进程内完成，Python 只做业务判定。
-    PI = "pi"                   # Pi Agent Runtime 驱动
+    #
+    # Pi-only：本平台只保留一个 AI 执行引擎。历史上并存过 native / claude_sdk / tsp 三套
+    # 驱动，各自维护推理循环与工具桥，重复实现且行为分叉；这三套已删除，
+    # 存量记录由 `assets/migrate/0022_unify_agent_driver_to_pi.sql` 归一到 PI。
+    #
+    # 保留枚举而不是直接删掉类型：数据库与前端历史值仍需要一个可解析的入口，
+    # 传旧值时由 factory 明确拒绝，而不是静默回退到某个默认驱动。
+    PI = "pi"                   # Pi Agent Runtime 驱动（唯一选项）
 
 
 class RoleTemplateType(EnhanceEnum):

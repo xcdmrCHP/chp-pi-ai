@@ -697,7 +697,7 @@ async def overwrite_team_agents(team_id: int, agents_data: list[GtAgent]) -> lis
             agent.name = data.name
             agent.role_template_id = data.role_template_id
             agent.model = data.model or ""
-            agent.driver = data.driver or DriverType.NATIVE
+            agent.driver = data.driver or DriverType.PI
             agent.employ_status = EmployStatus.ON_BOARD
             agent.i18n = data.i18n or {}
             agent.allow_tools = data.allow_tools
@@ -707,7 +707,7 @@ async def overwrite_team_agents(team_id: int, agents_data: list[GtAgent]) -> lis
                 name=data.name,
                 role_template_id=data.role_template_id,
                 model=data.model or "",
-                driver=data.driver or DriverType.NATIVE,
+                driver=data.driver or DriverType.PI,
                 employ_status=EmployStatus.ON_BOARD,
                 i18n=data.i18n or {},
                 allow_tools=data.allow_tools,

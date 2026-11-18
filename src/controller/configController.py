@@ -67,10 +67,8 @@ class DirectoriesHandler(BaseHandler):
 
 
 def _get_driver_description(driver_type: DriverType) -> str:
+    # Pi-only：驱动清单只保留一项，前端据此渲染选择器（只有一个选项时会退化为只读展示）。
     descriptions = {
-        DriverType.NATIVE: "原生 OpenAI API 驱动",
-        DriverType.CLAUDE_SDK: "Claude Agent SDK 驱动",
-        DriverType.TSP: "TSP 协议驱动",
-        DriverType.PI: "Pi Agent Runtime 驱动（需在设置中启用 Pi Runtime）",
+        DriverType.PI: "Pi Agent Runtime 驱动（唯一选项）",
     }
     return descriptions.get(driver_type, "")

@@ -96,7 +96,7 @@ class TestAgentCreateAndQuery(_agentServiceCase):
                 name="alice",
                 role_template_id=before_by_name["alice"].role_template_id,
                 model="gpt-4o",
-                driver=DriverType.NATIVE,
+                driver=DriverType.PI,
             ),
             GtAgent(
                 id=before_by_name["bob"].id,
@@ -104,7 +104,7 @@ class TestAgentCreateAndQuery(_agentServiceCase):
                 name="bob",
                 role_template_id=before_by_name["bob"].role_template_id,
                 model="gpt-4.1",
-                driver=DriverType.NATIVE,
+                driver=DriverType.PI,
             ),
         ]
 
@@ -136,7 +136,7 @@ class TestAgentCreateAndQuery(_agentServiceCase):
             name="alice",
             role_template_id=on_board_alice.role_template_id,
             model="",
-            driver=DriverType.NATIVE,
+            driver=DriverType.PI,
             employ_status=EmployStatus.ON_BOARD,
         )
         await new_alice.aio_save()
@@ -220,7 +220,7 @@ class TestSetTeamEnabledSkipsOffBoard(_agentServiceCase):
             name="temp_orphan_member",
             role_template_id=alice.role_template_id,
             model="",
-            driver=DriverType.NATIVE,
+            driver=DriverType.PI,
             employ_status=EmployStatus.ON_BOARD,
         )
         await orphan.aio_save()

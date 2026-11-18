@@ -168,7 +168,7 @@ class TestPresetTeamImport(ServiceTestCase):
                     role_template="dummy",
                     i18n={"display_name": {"zh-CN": "经理1"}},
                     model="gpt-4o-mini",
-                    driver=DriverType.NATIVE,
+                    driver=DriverType.PI,
                     allow_tools=["send_chat_msg"],
                 ),
                 AgentPreset(
@@ -214,7 +214,7 @@ class TestPresetTeamImport(ServiceTestCase):
         assert [agent["name"] for agent in exported["agents"]] == ["agent1", "manager1"]
         assert {agent["role_template"] for agent in exported["agents"]} == {"dummy"}
         exported_manager = next(agent for agent in exported["agents"] if agent["name"] == "manager1")
-        assert exported_manager["driver"] == DriverType.NATIVE.value
+        assert exported_manager["driver"] == DriverType.PI.value
         assert exported_manager["model"] == "gpt-4o-mini"
         assert exported_manager["allow_tools"] == ["send_chat_msg"]
         assert exported["dept_tree"] is not None

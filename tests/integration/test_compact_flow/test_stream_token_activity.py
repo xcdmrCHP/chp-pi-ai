@@ -64,7 +64,7 @@ def _make_runner() -> AgentTurnRunner:
     runner = AgentTurnRunner(
         gt_agent=gt_agent,
         system_prompt="You are a helpful assistant.",
-        driver_config=AgentDriverConfig(driver_type=DriverType.NATIVE),
+        driver_config=AgentDriverConfig(driver_type=DriverType.PI),
     )
     history = MagicMock()
     history.current_session_first_message_id = 1

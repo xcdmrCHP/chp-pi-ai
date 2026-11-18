@@ -148,7 +148,7 @@ def _make_runner() -> AgentTurnRunner:
     return AgentTurnRunner(
         gt_agent=GtAgent(id=3, team_id=1, name="小美", role_template_id=2),
         system_prompt="",
-        driver_config=AgentDriverConfig(driver_type=DriverType.NATIVE),
+        driver_config=AgentDriverConfig(driver_type=DriverType.PI),
     )
 
 

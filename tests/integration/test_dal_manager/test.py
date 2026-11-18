@@ -290,7 +290,7 @@ class TestDalManagers(ServiceTestCase):
             name="alice",
             role_template_id=role_template_id,
             model="",
-            driver=DriverType.NATIVE,
+            driver=DriverType.PI,
             employ_status=EmployStatus.ON_BOARD,
         )
 

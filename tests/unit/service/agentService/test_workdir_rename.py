@@ -32,7 +32,7 @@ def _make_agent(agent_id: int, name: str) -> SimpleNamespace:
         name=name,
         role_template_id=21,
         model="",
-        driver=DriverType.NATIVE,
+        driver=DriverType.PI,
         employ_status=EmployStatus.ON_BOARD,
         i18n={},
         allow_tools=None,
@@ -72,7 +72,7 @@ async def test_overwrite_team_agents_renames_agent_private_dir(monkeypatch, tmp_
     old_dir.mkdir(parents=True)
     (old_dir / "notes.txt").write_text("hello", encoding="utf-8")
 
-    payload = [GtAgent(id=11, team_id=1, name="bob", role_template_id=21, model="", driver=DriverType.NATIVE)]
+    payload = [GtAgent(id=11, team_id=1, name="bob", role_template_id=21, model="", driver=DriverType.PI)]
     updated = await core.overwrite_team_agents(1, payload)
 
     new_dir = tmp_path / "demo" / "agent" / "bob"
@@ -91,7 +91,7 @@ async def test_overwrite_team_agents_rejects_invalid_name(monkeypatch, tmp_path)
 
     _mock_managers(monkeypatch, team, [alice], save_agents)
 
-    payload = [GtAgent(id=11, team_id=1, name="../bob", role_template_id=21, model="", driver=DriverType.NATIVE)]
+    payload = [GtAgent(id=11, team_id=1, name="../bob", role_template_id=21, model="", driver=DriverType.PI)]
     with pytest.raises(TogoException) as excinfo:
         await core.overwrite_team_agents(1, payload)
 
@@ -119,8 +119,8 @@ async def test_overwrite_team_agents_aborts_on_swapping_names(monkeypatch, tmp_p
     (bob_dir / "who.txt").write_text("bob", encoding="utf-8")
 
     payload = [
-        GtAgent(id=11, team_id=1, name="bob", role_template_id=21, model="", driver=DriverType.NATIVE),
-        GtAgent(id=12, team_id=1, name="alice", role_template_id=21, model="", driver=DriverType.NATIVE),
+        GtAgent(id=11, team_id=1, name="bob", role_template_id=21, model="", driver=DriverType.PI),
+        GtAgent(id=12, team_id=1, name="alice", role_template_id=21, model="", driver=DriverType.PI),
     ]
     with pytest.raises(TogoException, match="目标目录已存在"):
         await core.overwrite_team_agents(1, payload)
@@ -147,7 +147,7 @@ async def test_overwrite_team_agents_aborts_on_workdir_conflict(monkeypatch, tmp
     (alice_dir / "who.txt").write_text("alice", encoding="utf-8")
     (bob_dir / "who.txt").write_text("bob", encoding="utf-8")
 
-    payload = [GtAgent(id=11, team_id=1, name="bob", role_template_id=21, model="", driver=DriverType.NATIVE)]
+    payload = [GtAgent(id=11, team_id=1, name="bob", role_template_id=21, model="", driver=DriverType.PI)]
     with pytest.raises(TogoException, match="目标目录已存在"):
         await core.overwrite_team_agents(1, payload)
 
@@ -170,7 +170,7 @@ async def test_overwrite_team_agents_rolls_back_dir_on_save_failure(monkeypatch,
     old_dir.mkdir(parents=True)
     (old_dir / "notes.txt").write_text("hello", encoding="utf-8")
 
-    payload = [GtAgent(id=11, team_id=1, name="bob", role_template_id=21, model="", driver=DriverType.NATIVE)]
+    payload = [GtAgent(id=11, team_id=1, name="bob", role_template_id=21, model="", driver=DriverType.PI)]
     with pytest.raises(RuntimeError, match="db down"):
         await core.overwrite_team_agents(1, payload)
 
@@ -195,7 +195,7 @@ async def test_overwrite_team_agents_removes_offboarded_private_dir(monkeypatch,
     bob_dir.mkdir(parents=True)
     (bob_dir / "notes.txt").write_text("bob", encoding="utf-8")
 
-    payload = [GtAgent(id=11, team_id=1, name="alice", role_template_id=21, model="", driver=DriverType.NATIVE)]
+    payload = [GtAgent(id=11, team_id=1, name="alice", role_template_id=21, model="", driver=DriverType.PI)]
     await core.overwrite_team_agents(1, payload)
 
     assert alice_dir.exists()
@@ -217,7 +217,7 @@ async def test_overwrite_team_agents_keeps_dir_when_name_reused(monkeypatch, tmp
     bob_dir.mkdir(parents=True)
     (bob_dir / "notes.txt").write_text("keep", encoding="utf-8")
 
-    payload = [GtAgent(id=11, team_id=1, name="bob", role_template_id=21, model="", driver=DriverType.NATIVE)]
+    payload = [GtAgent(id=11, team_id=1, name="bob", role_template_id=21, model="", driver=DriverType.PI)]
     await core.overwrite_team_agents(1, payload)
 
     assert (bob_dir / "notes.txt").read_text(encoding="utf-8") == "keep"
@@ -238,7 +238,7 @@ async def test_overwrite_team_agents_keeps_offboarded_dir_when_save_fails(monkey
     bob_dir.mkdir(parents=True)
     (bob_dir / "notes.txt").write_text("bob", encoding="utf-8")
 
-    payload = [GtAgent(id=11, team_id=1, name="alice", role_template_id=21, model="", driver=DriverType.NATIVE)]
+    payload = [GtAgent(id=11, team_id=1, name="alice", role_template_id=21, model="", driver=DriverType.PI)]
     with pytest.raises(RuntimeError, match="db down"):
         await core.overwrite_team_agents(1, payload)
 

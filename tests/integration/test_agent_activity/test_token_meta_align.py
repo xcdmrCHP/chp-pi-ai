@@ -117,7 +117,7 @@ def _make_runner_and_history():
     gt_agent = GtAgent(id=_AGENT_ID, team_id=_TEAM_ID, name="MetaBot", role_template_id=1, model="mock-model@svc")
     runner = AgentTurnRunner(
         gt_agent=gt_agent, system_prompt="sys",
-        driver_config=AgentDriverConfig(driver_type=DriverType.NATIVE),
+        driver_config=AgentDriverConfig(driver_type=DriverType.PI),
     )
     history = MagicMock()
     history.is_infer_ready = MagicMock(return_value=True)

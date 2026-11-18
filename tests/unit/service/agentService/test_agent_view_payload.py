@@ -37,7 +37,7 @@ def _agent(agent_id: int = 3, team_id: int = 1) -> GtAgent:
         name="小美",
         role_template_id=2,
         employ_status=EmployStatus.ON_BOARD,
-        driver=DriverType.TSP,
+        driver=DriverType.PI,
         i18n={"display_name": "小美"},
     )
 
@@ -230,7 +230,7 @@ async def test_list_info_falls_back_to_host_for_unloaded_agent(monkeypatch):
     assert item.exec_env_state.current_container_id is None
     assert item.container_count == 0
     assert item.status == AgentStatus.IDLE
-    assert item.agent.driver == DriverType.TSP
+    assert item.agent.driver == DriverType.PI
     assert item.agent.employ_status == EmployStatus.ON_BOARD
     assert calls["team_id"] == 1
     assert calls["include_cross_team"] is False
@@ -247,7 +247,7 @@ async def test_list_info_falls_back_to_host_for_unloaded_agent(monkeypatch):
     # 枚举对外契约：employ_status / status 用 name，driver 用 value
     assert dumped["agent"]["employ_status"] == "ON_BOARD"
     assert dumped["status"] == "IDLE"
-    assert dumped["agent"]["driver"] == "tsp"
+    assert dumped["agent"]["driver"] == "pi"
 
 
 async def test_list_info_uses_loaded_state_and_db_count(monkeypatch):

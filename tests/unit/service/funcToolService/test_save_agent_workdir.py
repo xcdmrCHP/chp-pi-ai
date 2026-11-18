@@ -34,7 +34,7 @@ def _make_existing(name: str = "alice") -> GtAgent:
         role_template_id=21,
         employ_status=EmployStatus.ON_BOARD,
         model="",
-        driver=DriverType.NATIVE,
+        driver=DriverType.PI,
         i18n={},
     )
 

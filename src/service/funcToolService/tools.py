@@ -536,7 +536,7 @@ async def save_agent(
     name: str,
     role_template_name: str,
     model: str | None = None,
-    driver: str = DriverType.TSP.value,
+    driver: str = DriverType.PI.value,
     allow_tools: list[str] | None = None,
     allow_skills: list[str] | None = None,
     i18n: dict | None = None,

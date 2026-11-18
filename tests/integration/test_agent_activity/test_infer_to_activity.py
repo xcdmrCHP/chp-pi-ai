@@ -44,7 +44,7 @@ class TestInferToActivity(ServiceTestCase):
         runner = AgentTurnRunner(
             gt_agent=gt_agent,
             system_prompt="You are a test agent.",
-            driver_config=AgentDriverConfig(driver_type=DriverType.NATIVE),
+            driver_config=AgentDriverConfig(driver_type=DriverType.PI),
         )
         runner._current_room = MagicMock()
         runner._current_room.room_id = 1
@@ -127,7 +127,7 @@ class TestInferToActivity(ServiceTestCase):
         runner = AgentTurnRunner(
             gt_agent=gt_agent,
             system_prompt="You are a test agent.",
-            driver_config=AgentDriverConfig(driver_type=DriverType.NATIVE),
+            driver_config=AgentDriverConfig(driver_type=DriverType.PI),
         )
         runner._current_room = MagicMock()
         runner._current_room.room_id = 1

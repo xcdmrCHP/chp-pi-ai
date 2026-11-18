@@ -476,8 +476,8 @@ class TestDeptService(ServiceTestCase):
 
         team = await gtTeamManager.save_team(GtTeam(name="t_model_driver"))
         configs = [
-            AgentPreset(name="alice", role_template="gpt_agent", model="gpt-4o", driver=DriverType.NATIVE),
-            AgentPreset(name="bob", role_template="glm_agent", model="", driver=DriverType.CLAUDE_SDK),
+            AgentPreset(name="alice", role_template="gpt_agent", model="gpt-4o", driver=DriverType.PI),
+            AgentPreset(name="bob", role_template="glm_agent", model="", driver=DriverType.PI),
         ]
         agents = await self._convert_to_gt_agents(team.id, configs)
         await gtAgentManager.batch_save_agents(team.id, agents)
@@ -486,9 +486,9 @@ class TestDeptService(ServiceTestCase):
         agent_map = {agent.name: agent for agent in saved_agents}
 
         assert agent_map["alice"].model == "gpt-4o"
-        assert agent_map["alice"].driver == DriverType.NATIVE
+        assert agent_map["alice"].driver == DriverType.PI
         assert agent_map["bob"].model == ""
-        assert agent_map["bob"].driver == DriverType.CLAUDE_SDK
+        assert agent_map["bob"].driver == DriverType.PI
 
     # ------------------------------------------------------------------
     # get_agent_dept

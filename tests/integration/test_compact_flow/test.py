@@ -92,7 +92,7 @@ def _make_runner(history: AgentHistoryStore) -> AgentTurnRunner:
     runner = AgentTurnRunner(
         gt_agent=gt_agent,
         system_prompt="You are a helpful assistant.",
-        driver_config=AgentDriverConfig(driver_type=DriverType.NATIVE),
+        driver_config=AgentDriverConfig(driver_type=DriverType.PI),
     )
     runner._history = history
     return runner

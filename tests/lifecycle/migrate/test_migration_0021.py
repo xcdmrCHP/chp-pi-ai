@@ -79,7 +79,9 @@ def test_0021_adds_nullable_note_to_existing_table(tmp_path: Path) -> None:
 
     applied = db.migrate_database(db_path, migrations_dir=MIGRATIONS_DIR)
 
-    assert applied == [MIGRATION_0021]
+    # 全量迁移会连带执行 0021 之后新增的脚本；这里只断言 0021 在其列，
+    # 避免每次新增迁移都要改这条断言（该用例关心的是 note 列行为）。
+    assert MIGRATION_0021 in applied
     columns = _columns(db_path)
     assert "note" in columns
     assert columns["note"] is False, "note 必须可空：存量行与预记录都没有说明"

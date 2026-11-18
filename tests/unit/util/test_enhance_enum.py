@@ -10,15 +10,14 @@ class TestEnhanceEnum:
 
     def test_value_of_exact_match(self):
         """value_of 精确匹配。"""
-        assert DriverType.value_of("NATIVE") == DriverType.NATIVE
-        assert DriverType.value_of("TSP") == DriverType.TSP
+        assert DriverType.value_of("PI") == DriverType.PI
+        assert DriverType.value_of("pi") == DriverType.PI
 
     def test_value_of_case_insensitive(self):
         """value_of 大小写不敏感。"""
-        assert DriverType.value_of("native") == DriverType.NATIVE
-        assert DriverType.value_of("Native") == DriverType.NATIVE
-        assert DriverType.value_of("TSP") == DriverType.TSP
-        assert DriverType.value_of("tsp") == DriverType.TSP
+        assert DriverType.value_of("pi") == DriverType.PI
+        assert DriverType.value_of("Pi") == DriverType.PI
+        assert DriverType.value_of("PI") == DriverType.PI
 
     def test_value_of_not_found(self):
         """value_of 找不到时返回 None。"""
@@ -29,18 +28,13 @@ class TestEnhanceEnum:
     def test_missing_case_insensitive(self):
         """_missing_ 支持大小写不敏感的 value 匹配。"""
         # 小写匹配
-        assert DriverType("native") == DriverType.NATIVE
-        assert DriverType("claude_sdk") == DriverType.CLAUDE_SDK
-        assert DriverType("tsp") == DriverType.TSP
+        assert DriverType("pi") == DriverType.PI
 
         # 大写匹配
-        assert DriverType("NATIVE") == DriverType.NATIVE
-        assert DriverType("CLAUDE_SDK") == DriverType.CLAUDE_SDK
-        assert DriverType("TSP") == DriverType.TSP
+        assert DriverType("PI") == DriverType.PI
 
         # 混合大小写
-        assert DriverType("Native") == DriverType.NATIVE
-        assert DriverType("Claude_Sdk") == DriverType.CLAUDE_SDK
+        assert DriverType("Pi") == DriverType.PI
 
     def test_missing_supports_name_and_value_for_string_enum(self):
         """_missing_ 同时支持 name/value 匹配（字符串枚举）。"""
@@ -58,7 +52,7 @@ class TestEnhanceEnum:
 
     def test_missing_trims_whitespace(self):
         """_missing_ 会去掉字符串首尾空白。"""
-        assert DriverType("  native  ") == DriverType.NATIVE
+        assert DriverType("  pi  ") == DriverType.PI
         assert RoomType("  GROUP  ") == RoomType.GROUP
 
     def test_missing_not_found(self):
@@ -70,23 +64,23 @@ class TestEnhanceEnum:
         """Pydantic 模型支持大小写不敏感的枚举转换（字符串 value 枚举）。"""
 
         class TestModel(BaseModel):
-            driver: DriverType = DriverType.NATIVE
+            driver: DriverType = DriverType.PI
 
         # 小写
-        m1 = TestModel(driver="native")
-        assert m1.driver == DriverType.NATIVE
+        m1 = TestModel(driver="pi")
+        assert m1.driver == DriverType.PI
 
         # 大写
-        m2 = TestModel(driver="NATIVE")
-        assert m2.driver == DriverType.NATIVE
+        m2 = TestModel(driver="PI")
+        assert m2.driver == DriverType.PI
 
         # 混合大小写
-        m3 = TestModel(driver="Native")
-        assert m3.driver == DriverType.NATIVE
+        m3 = TestModel(driver="Pi")
+        assert m3.driver == DriverType.PI
 
         # 枚举值直接传入
-        m4 = TestModel(driver=DriverType.TSP)
-        assert m4.driver == DriverType.TSP
+        m4 = TestModel(driver=DriverType.PI)
+        assert m4.driver == DriverType.PI
 
     def test_missing_supports_enum_name_for_auto_enum(self):
         """_missing_ 支持按 name 匹配 auto() 枚举。"""
@@ -129,4 +123,4 @@ class TestEnhanceEnum:
 
     def test_repr(self):
         """测试 __repr__ 方法。"""
-        assert repr(DriverType.NATIVE) == "[NATIVE]"
+        assert repr(DriverType.PI) == "[PI]"

@@ -26,7 +26,7 @@ def _make_turn_runner() -> AgentTurnRunner:
     runner = AgentTurnRunner(
         gt_agent=gt_agent,
         system_prompt="You are a test agent.",
-        driver_config=AgentDriverConfig(driver_type=DriverType.NATIVE),
+        driver_config=AgentDriverConfig(driver_type=DriverType.PI),
     )
     # 替换 _history 为 mock，避免单元测试触及数据库
     mock_history = MagicMock()

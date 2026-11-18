@@ -51,7 +51,7 @@ def _make_agent(agent_id: int, name: str, team_id: int = 1) -> SimpleNamespace:
         name=name,
         role_template_id=21,
         model="",
-        driver=DriverType.NATIVE,
+        driver=DriverType.PI,
         employ_status=EmployStatus.ON_BOARD,
         i18n={},
         allow_tools=None,
@@ -162,7 +162,7 @@ async def test_rename_cleans_containers_before_moving_dir(monkeypatch, tmp_path)
     monkeypatch.setattr(core, "switch_agent_to_host", _record_switch)
     monkeypatch.setattr(core.containerService, "delete_agent_containers_safely", _record_clean)
 
-    payload = [GtAgent(id=11, team_id=1, name="bob", role_template_id=21, model="", driver=DriverType.NATIVE)]
+    payload = [GtAgent(id=11, team_id=1, name="bob", role_template_id=21, model="", driver=DriverType.PI)]
     await core.overwrite_team_agents(1, payload)
 
     # 顺序不可反：先切回宿主，再删容器，最后才移动目录（§7）
@@ -180,7 +180,7 @@ async def test_rename_does_not_clean_containers_when_name_unchanged(monkeypatch,
     monkeypatch.setattr(core.configUtil, "get_app_config", lambda: _app_config(tmp_path))
     (tmp_path / "demo" / "agent" / "alice").mkdir(parents=True)
 
-    payload = [GtAgent(id=11, team_id=1, name="alice", role_template_id=21, model="gpt-x", driver=DriverType.NATIVE)]
+    payload = [GtAgent(id=11, team_id=1, name="alice", role_template_id=21, model="gpt-x", driver=DriverType.PI)]
     await core.overwrite_team_agents(1, payload)
 
     assert cleaned == []
@@ -199,7 +199,7 @@ async def test_offboard_cleans_containers_of_removed_agent(monkeypatch, tmp_path
     (tmp_path / "demo" / "agent" / "alice").mkdir(parents=True)
     (tmp_path / "demo" / "agent" / "bob").mkdir(parents=True)
 
-    payload = [GtAgent(id=11, team_id=1, name="alice", role_template_id=21, model="", driver=DriverType.NATIVE)]
+    payload = [GtAgent(id=11, team_id=1, name="alice", role_template_id=21, model="", driver=DriverType.PI)]
     await core.overwrite_team_agents(1, payload)
 
     assert cleaned == [12]
@@ -218,7 +218,7 @@ async def test_offboard_cleanup_happens_after_db_commit(monkeypatch, tmp_path):
     (tmp_path / "demo" / "agent" / "alice").mkdir(parents=True)
     (tmp_path / "demo" / "agent" / "bob").mkdir(parents=True)
 
-    payload = [GtAgent(id=11, team_id=1, name="alice", role_template_id=21, model="", driver=DriverType.NATIVE)]
+    payload = [GtAgent(id=11, team_id=1, name="alice", role_template_id=21, model="", driver=DriverType.PI)]
     with pytest.raises(RuntimeError, match="db down"):
         await core.overwrite_team_agents(1, payload)
 
@@ -240,8 +240,8 @@ async def test_rename_and_offboard_are_both_cleaned(monkeypatch, tmp_path):
         (tmp_path / "demo" / "agent" / name).mkdir(parents=True)
 
     payload = [
-        GtAgent(id=11, team_id=1, name="alice2", role_template_id=21, model="", driver=DriverType.NATIVE),
-        GtAgent(id=12, team_id=1, name="bob", role_template_id=21, model="", driver=DriverType.NATIVE),
+        GtAgent(id=11, team_id=1, name="alice2", role_template_id=21, model="", driver=DriverType.PI),
+        GtAgent(id=12, team_id=1, name="bob", role_template_id=21, model="", driver=DriverType.PI),
     ]
     await core.overwrite_team_agents(1, payload)
 

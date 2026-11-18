@@ -156,7 +156,7 @@ def _make_agent(history: AgentHistoryStore, *, prompt_refresh_fn=None) -> Agent:
     agent = Agent(
         gt_agent=gt_agent,
         system_prompt="You are a helpful assistant.",
-        driver_config=AgentDriverConfig(driver_type=DriverType.NATIVE),
+        driver_config=AgentDriverConfig(driver_type=DriverType.PI),
         prompt_refresh_fn=prompt_refresh_fn,
     )
     agent.job_consumer._turn_runner._history = history
