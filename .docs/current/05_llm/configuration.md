@@ -156,6 +156,28 @@
 
 ---
 
+## 4.5 Pi Runtime 的模型配置（独立于 `llm_providers`）
+
+使用 `pi` 驱动的 Agent，其模型**不由本文件的 `llm_providers` 决定**，而是由 Pi Runtime
+自己解析（`pi_runtime.model_ref` → `~/.pi/agent/models.json`）。两套配置各管一段：
+
+| 配置 | 谁在用 |
+|------|--------|
+| `llm_providers` / `default_models` | `native` / `tsp` / `claude_sdk` 驱动；手动压缩；视觉兜底 |
+| `pi_runtime.*` | `pi` 驱动的模型对话与工具循环 |
+
+需要注意的两个当前限制：
+
+- **调度闸门仍看 `llm_providers`**：即使全部 Agent 都是 `pi` 驱动，只要没有配置可用的
+  `llm_providers`，调度就不会开启（不产生 job，Pi Agent 收不到 turn）。
+  见 `.docs/design/2026-11-16-pi-runtime-integration/step4_contract.md` §12。
+- **手动压缩依赖 LLM 配置**：`/agents/{id}/compact.json` 走 `resolve_model`，
+  无可用 provider 时会失败；Pi 驱动不吃宿主的自动压缩路径。
+
+字段含义见 `setting.README.md` 的 `pi_runtime` 一节。
+
+---
+
 ## 5. 故障排除
 如果遇到 `BadRequestError` (400) 或 `Not Found` (404)：
 1. **核对模型名称**：虽然系统会自动加前缀，但请确保模型主体名称（如 `glm-4`）是该供应商支持的。

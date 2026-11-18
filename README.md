@@ -26,7 +26,7 @@
 | Skill 技能包 | 以 `SKILL.md` 目录按需加载领域知识 |
 | 联网搜索 | `web_search` 内置工具 |
 | 多模态 | 工具返回的图片可回传模型；主模型不支持视觉时自动兜底 |
-| 多驱动 | 原生驱动、TSP 驱动、Claude Agent SDK 驱动 |
+| 多驱动 | 原生驱动、TSP 驱动、Claude Agent SDK 驱动、Pi Agent Runtime 驱动（默认关闭） |
 | 多协议多模型 | OpenAI / Anthropic 两类协议，不同 Agent 可用不同模型 |
 | 双前端 | Web 控制台与终端界面消费同一套 API |
 
@@ -40,6 +40,7 @@
 | LLM | litellm + 自研 `llmApiUtil` |
 | Web 前端 | Vue 3 + Vite + TypeScript（手写 UI 组件，无第三方组件库） |
 | 终端前端 | Textual |
+| Agent 运行时（可选） | Node.js ≥ 22.19 + TypeScript + Pi SDK（`pi-runtime/`，默认关闭） |
 | 桌面外壳 | Tauri v2（Rust）+ PyInstaller（Python sidecar） |
 | 辅助 | Go 版终端模拟器（Go Simu Terminal） |
 
@@ -56,7 +57,7 @@
 ├── assets/       # preset、i18n、migrate、skills、icons、execute
 ├── scripts/      # 启停、测试、构建、校验脚本
 ├── tests/        # unit / integration / lifecycle / api / e2e / real
-├── pi-runtime/   # Pi Agent Runtime（Node，实验性原型，见 .docs/note/decisions/pi-runtime-adoption.md）
+├── pi-runtime/   # Pi Agent Runtime（Node sidecar，默认关闭；见 .docs/current/development.md）
 ├── .docs/        # 项目知识，见 .docs/README.md
 └── dev_storage_root/   # 开发模式运行数据（自动生成，已忽略）
 ```
@@ -137,8 +138,24 @@ python3 tauri/scripts/build_desktop.py          # 构建安装包
 | 预置角色/团队 | `assets/preset/` | 是 |
 | 运行配置 | `STORAGE_ROOT/setting.json` | 否 |
 | 数据库、日志、Agent 工作区 | `STORAGE_ROOT/{data,logs,workspace}/` | 否 |
+| Pi Session（启用 Pi Runtime 时） | `STORAGE_ROOT/data/pi-sessions/` | 否 |
 
 `STORAGE_ROOT` 在开发模式默认是仓库内 `dev_storage_root/`，打包与桌面模式是用户数据目录，可用环境变量覆盖（Docker 用 `/storage`）。
+
+---
+
+## 当前限制（Pi Runtime 相关）
+
+Pi Runtime 默认关闭；启用后有以下已知限制，细节见
+[接入契约 §10-§12](.docs/design/2026-11-16-pi-runtime-integration/step4_contract.md)：
+
+| 限制 | 影响 |
+|------|------|
+| 调度闸门仍看 `llm_providers` | 只启用 Pi 也必须配一个可用的 LLM 服务，否则调度不开启 |
+| 加急（运行中插话）未接线 | 发给 Pi Agent 的加急消息按普通消息降级，并附明确说明 |
+| 对话不写入项目 history | 只有 `send_chat_msg` 的发言落房间消息，模型对话过程不在历史面板 |
+| Session 与租约在内存 | 进程重启后相关运行为待核查，不自动重放副作用 |
+| 桌面双架构包体未实测 | Docker 形态已实测；macOS 包只做了脚本与资源布局验证 |
 
 ---
 
@@ -150,6 +167,7 @@ python3 tauri/scripts/build_desktop.py          # 构建安装包
 - [当前系统架构](.docs/current/01_architecture/architecture.md)
 - [Agent 调度与任务生命周期](.docs/current/04_agent/)
 - [LLM 配置](.docs/current/05_llm/)
+- [Pi Runtime 接入契约](.docs/design/2026-11-16-pi-runtime-integration/step4_contract.md)（含当前限制）
 - [路线图与版本状态](.docs/plans/roadmap.md)
 - [版本发布手册](.docs/manual/RELEASE_HANDBOOK.md)
 

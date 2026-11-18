@@ -1,8 +1,26 @@
 # Pi Runtime 接入与平台化：技术设计
 
-> 状态：plan（拟实施）。文中新增服务、表、接口均**尚不存在**，实现前不得当作现状引用。
+> 状态：plan（**部分已实现**）。单 Agent 的 Pi 接入已落地并在真实模型上验收；
+> 平台化能力（Project / Repository / Model Pool / TaskRun / Worktree / 决策 / 知识 / 自动集成）
+> 均**尚未实现**，不得当作现状引用。
 >
+> 已落地部分的事实以 [step4_contract.md](./step4_contract.md) 与 `.docs/current/` 为准；
 > 产品目标与验收见 [step1_product.md](./step1_product.md)；任务拆解见 [step3_tasks.md](./step3_tasks.md)。
+
+## 0. 落地状态速查
+
+| 章节 | 内容 | 状态 |
+|------|------|------|
+| §1 | 所有权划分 | 已按此实现（Python 管业务，Node 管对话与工具循环） |
+| §2 | 进程与目录结构 | 部分：`pi-runtime/` 与 `piDriver.py` 已存在；`resources/` 尚未创建 |
+| §3 | 内部协议 | 部分：sessions / runs / events / abort / steer / tools.schema / tools.execute 已实现；`task_id`、`model_snapshot` 等字段未加 |
+| §4 | 数据库结构 | **未实现**（尚无任何新表；迁移仍到 0021） |
+| §5 | 状态机 | 部分：TaskRun / Approval / Integration 未实现；Run 状态已在运行时实现 |
+| §6 | Workspace 与 Git | **未实现** |
+| §7 | Model Pool 与资源装配 | **未实现**（模型只支持 models.json 的单 provider 引用） |
+| §8 | 与现有实现的冲突决策 | 已全部落地（见 §8.1~§8.3） |
+| §9 | 安全与可靠性 | 部分：回环 + 内部 token + 幂等 + 租约校验已落地；预算、备份、WAL 压测未做 |
+| §10 | 已知风险 | 有效，新增风险见 step4_contract.md §10/§11/§12 |
 
 ## 1. 所有权划分（本设计的核心约束）
 
@@ -53,6 +71,7 @@ repository/
 | `POST /internal/v1/runs/{id}/steer` | `message`, `idempotency_key` | queued / handled / rejected |
 | `POST /internal/v1/runs/{id}/abort` | `reason` | cancellation accepted / settled |
 | `POST /internal/v1/tools/execute` | `run_id`, `lease_epoch`, `tool_call_id`, `tool_name`, `args` | 执行结果或幂等旧结果 |
+| `POST /internal/v1/tools/schema`（Node 反向调用 Python） | `run_id` | 该运行可用的工具 schema + `marks_turn_finish` 标记 |
 
 协议约束：
 

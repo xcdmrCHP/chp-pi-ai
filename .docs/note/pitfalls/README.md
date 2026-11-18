@@ -22,5 +22,6 @@
 |------|------|----------|
 | [tool_tool_result_pairing_issue.md](./tool_tool_result_pairing_issue.md) | 手动取消导致 `tool_call` 与 tool result 配对断裂 | `src/service/agentService/` |
 | [git-add-removes-missing-lfs-files.md](./git-add-removes-missing-lfs-files.md) | LFS 内容缺失时 `git add -A` 会把文件提交成删除 | `assets/execute/gtsp/`、`.gitattributes` |
+| [chat-flow-timing-flaky.md](./chat-flow-timing-flaky.md) | 测试文件顶层导入重模块 → forked 子进程变慢 → `test_chat_flow` 时序断言偶发失败 | `tests/base.py`、`tests/unit/` |
 
 环境类「假红」陷阱不在这里，见 `../../current/07_test/local_env_selfcheck.md`。

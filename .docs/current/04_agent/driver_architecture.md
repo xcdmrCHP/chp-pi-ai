@@ -136,6 +136,18 @@ class AgentDriver:
     async def run_task_turn(self, task: GtScheduleJob, synced_count: int) -> None: ...
 ```
 
+两个能力属性必须分开看：
+
+| 属性 | 回答的问题 | 用途 |
+|------|-----------|------|
+| `host_managed_turn_loop` | 「调模型 → 跑工具」的循环由谁驱动 | 决定 `AgentTurnRunner` 是否走自己的循环 |
+| `supports_steer` | 能否在运行中向本轮插入消息 | 「加急」判定（`send_chat_msg`、房间/监督接口） |
+
+`supports_steer` 默认沿用 `host_managed_turn_loop`（宿主管循环即可随时插话）；
+把循环交给外部进程的驱动必须显式声明。`pi` 驱动当前是 `host_managed_turn_loop=False` 且
+`supports_steer=False`：AI 的循环在 Node 里，而加急注入链路尚未接线，若声明为 `True`
+消息会被当成已送达而静默丢失。两者分开表达，接线完成后只需改 `supports_steer` 一处。
+
 职责：
 
 - `startup`：初始化 driver 级资源（SDK client、外部进程句柄、会话对象）
@@ -189,6 +201,7 @@ class AgentTurnRunner:
 - **任务管理**：`start_consumer_task()` / `stop_consumer_task()` / `resume_failed()`
 - **历史操作**：`dump_history_messages()` / `inject_history_messages()`
 - **状态属性**：`status` / `is_active`（当前调度 job 由 `AgentTurnRunner._current_job` 在 turn 内维护）
+- **能力转发**：`host_managed_turn_loop` / `supports_steer`（直接读 driver，不做判断）
 
 Agent 内部只持有 `gt_agent`、`system_prompt` 和 `job_consumer`。不直接持有 driver、history 或 tool_registry。
 
@@ -200,6 +213,11 @@ factory 位于 `driver/factory.py`。
 
 - `normalize_driver_config(agent_cfg)`：把配置文件里的 agent 配置归一化成 `AgentDriverConfig`
 - `build_agent_driver(host, driver_config)`：根据 `driver_type` 创建具体 driver 实例
+  （`NATIVE` / `CLAUDE_SDK` / `TSP` / `PI` 四个分支，未知值直接抛错而不是回退默认）
+
+`PI` 分支还需要运行时端点：`agentService/core.py` 的 `_inject_pi_runtime_options`
+在运行时确实就绪时才写入 `runtime_url` / `runtime_token` / `backend_base_url`，
+未启用时不写这些键，让 Pi 驱动在 `startup()` 报明确错误而不是带着空地址发请求。
 
 ## 现有 driver 实现
 
@@ -238,6 +256,25 @@ factory 位于 `driver/factory.py`。
 - 需要长期会话状态
 - 需要 SDK 自身的 tool / thinking / 多段消息能力
 
+### Pi Agent Driver
+
+文件：`driver/piDriver.py`，运行时在 `pi-runtime/`（Node + Pi SDK）。
+
+主要逻辑：
+
+- 在 `startup()` 中连接 Pi Runtime（Python 拉起并持有 Node 子进程，见 `service/piRuntimeService.py`）
+- `run_task_turn()` 把本轮 prompt 交给运行时，Node 内部完成模型对话与工具循环
+- 工具调用经 `POST /internal/v1/tools/execute` 回到 Python，由 `service/piToolBridgeService.py`
+  执行租约校验、幂等与真实工具（复用 `funcToolService`）
+- 结算要求「运行结束 **且** `finish_action` 被业务侧接受」，否则抛错让 job 标 FAILED
+
+能力声明：`host_managed_turn_loop=False`（循环在 Node）、`supports_steer=False`（steer 注入未接线，
+加急降级为普通消息）、`enter_container` 拒绝（与 Claude SDK 驱动一致）。
+
+默认关闭：`setting.pi_runtime.enabled=false`。未启用时不会启动任何 Node 进程；
+若仍有 Agent 使用 `pi` 驱动，驱动启动会抛明确错误，不静默降级。
+接入契约见 `.docs/design/2026-11-16-pi-runtime-integration/step4_contract.md`。
+
 ## 统一动作设计
 
 不管是哪种 driver，系统认可的核心动作目前只有两种：
@@ -270,6 +307,10 @@ factory 位于 `driver/factory.py`。
 
 - `native` driver 仍然沿用"模型推理 + 工具循环"的现状执行方式，尚未抽象为更高层动作协议
 - "动作协议"还没有被单独抽成通用抽象
+- `pi` driver 的 Session 引用、租约与幂等表仍在内存，进程重启即丢；重启后的运行需人工核查，
+  不自动重放（持久化是后续工单）
+- `pi` driver 只接业务工具，尚未开放文件写入与命令执行
+- `pi` driver 的加急（steer）未接线，能力位如实为 `False`
 
 ## 推荐的后续演进
 

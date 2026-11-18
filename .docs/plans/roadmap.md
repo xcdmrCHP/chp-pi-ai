@@ -352,9 +352,23 @@
 
 ### V29: Pi Runtime 接入与平台化（规划中）
 
-> 状态（最后更新 2026-11-16）：**未开工，仅完成设计**。设计文档
-> [2026-11-16-pi-runtime-integration](../design/2026-11-16-pi-runtime-integration/step1_product.md)；
-> 本文内容均为计划，不代表当前已具备的能力。
+> 状态（最后更新 2026-11-16）：**已落地单 Agent 最小链路（默认关闭）**，平台化能力仍未开工。
+> 设计文档 [2026-11-16-pi-runtime-integration](../design/2026-11-16-pi-runtime-integration/step1_product.md)、
+> [执行契约](../design/2026-11-16-pi-runtime-integration/step4_contract.md)、
+> [SPIKE 结论](../note/decisions/pi-runtime-adoption.md)。
+>
+> 已具备：`DriverType.PI`、运行时进程生命周期（源码/Docker/桌面三形态的路径与启停）、
+> 工具回调（回环 + 内部 token + 租约 + 幂等）、结算要求 `finish_action` 业务信号、
+> `supports_steer` 独立能力位（当前 Pi 为 `False`，加急降级为普通消息）、Pi 默认关闭的开关。
+> 真实模型（`ae-commandcode/deepseek-v4.1-flash`）已完成本地端到端验收：
+> Pi 驱动 → Node 运行时 → 真实模型 → 工具回调 → 业务执行 → Agent 在聊天室实际发言。
+> 仍不具备：Session 与租约落库、事件落库与 Web 订阅、并发认领、加急注入、
+> LLM 对话写回项目 history、Worktree / Project / 决策 / 知识 / 自动合并等平台能力。
+>
+> 两个待决项（方案已写入
+> [执行契约 §11/§12](../design/2026-11-16-pi-runtime-integration/step4_contract.md)）：
+> 加急（steer）接入预留（等 PR-007 的租约落库后再接）；
+> `Pi-only` 部署被调度闸门拦住（候选方案 B：全部 Agent 均为 pi 驱动时放行）。
 
 把「多 Agent 聊天室 + 协作任务」升级为以项目为中心的多 Agent 开发平台：
 
@@ -548,3 +562,4 @@
 - [产品设计](../design/2026-11-16-pi-runtime-integration/step1_product.md)
 - [技术设计](../design/2026-11-16-pi-runtime-integration/step2_technical.md)
 - [开发任务表](../design/2026-11-16-pi-runtime-integration/step3_tasks.md)
+- [执行契约](../design/2026-11-16-pi-runtime-integration/step4_contract.md)

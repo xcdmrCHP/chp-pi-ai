@@ -165,7 +165,10 @@ pyinstaller --windowed --onedir \
 | `preset/` | 内嵌 bundle（只读） | role_templates / teams 预置内容，随版本发布 |
 | `src/prompts.py` | 内嵌 bundle（只读） | 系统 prompt 定义，随版本发布 |
 | `assets/frontend/` | 内嵌 bundle（只读） | Web 前端构建产物，由后端托管；打包前需手动从 `frontend/dist` 复制 |
+| `pi-runtime/` | 内嵌 bundle（只读） | Pi Runtime 的 `dist/`、生产 `node_modules/`、`package.json`；由 PyInstaller `datas` 收集 |
+| `pi-runtime/bin/node` | 内嵌 bundle（可执行） | 随包分发的 Node（≥22.19），由 `tauri/scripts/build_backend.py` 复制并 `chmod 755` |
 | `~/.chp-pi-ai/` | 用户主目录（可写） | `setting.json` 等用户配置，已在用户目录，无需处理 |
+| `~/.chp-pi-ai/data/pi-sessions/` | 用户主目录（可写） | 启用 Pi Runtime 后其 Session 数据落此目录 |
 
 ### 主要注意事项
 
@@ -198,6 +201,22 @@ pyinstaller --windowed --onedir \
 | 构建 | `python3 tauri/scripts/build_desktop.py`（前端/后端/app/签名/DMG/公证） |
 | CI | `.github/workflows/tauri.yml`：`v*` tag / 手动触发，双架构构建 DMG 并上传 artifact（不创建 Release） |
 | 产物 | `build/chp-pi-ai_<version>_<arch>.dmg` |
+
+### 双运行时（Python + Node）
+
+启用 Pi Runtime 时，进程链是 **Tauri → Python → Node**：Rust 只认识 Python 的端口与 token，
+Node 由 Python 拉起（`src/service/piRuntimeService.py`）。
+
+- **打包**：`build_backend.py` 在复制 PyInstaller 产物前校验 `pi-runtime/dist/server.js`
+  与 `node_modules` 是否存在，缺一即构建期失败；随后把目标架构的 Node 复制到
+  `Resources/backend/pi-runtime/bin/node`。`CHP_PI_AI_SKIP_BACKEND_BUILD=1` 的复用路径也会做同样校验，
+  避免旧目录复用导致缺产物。
+- **架构匹配**：Node 必须与包架构一致。`build-desktop.yml` 在 arm64 runner 上交叉编译 x86_64，
+  因此 x86_64 包需要 x86_64 的 Node（可用 `CHP_PI_AI_BUNDLED_NODE` 指定）。
+- **退出**：Python 关 Node 的 stdin（Node 收 EOF 自行退出），5s 未退再 SIGTERM，最后 kill；
+  Rust 关 Python 的 stdin，形成级联回收。
+- **状态**：Docker 形态已实测（构建 + 容器内真实模型闭环）；macOS 双架构包体**尚未在真机验证**，
+  只做到了脚本与资源布局一致。
 
 详细流程见 `tauri/README.md`。
 

@@ -4,7 +4,12 @@
 
 ## 快速启动
 
-本仓不发布预构建镜像，镜像由自己构建（构建过程内含前端 `npm run build`，无需本地先装 Node）：
+本仓不发布预构建镜像，镜像由自己构建。构建过程内含前端 `npm run build` 与
+Pi Runtime 的 `npm ci && npm run build`，**无需本地先装 Node**（镜像内用 Node 22 构建）。
+
+镜像里额外包含：Node 22 运行时（`/opt/chp-pi-ai/runtime/bin/node`）与
+`/opt/chp-pi-ai/pi-runtime/`（编译产物 + 生产依赖）。这使镜像比不带 Pi 时更大，
+但 Pi Runtime 默认关闭，不启用时不会启动任何 Node 进程。
 
 ```bash
 # 1. 构建镜像
@@ -23,11 +28,44 @@ docker run -d \
 
 启动后访问：http://localhost:7180
 
+## 在容器内启用 Pi Runtime（可选）
+
+Pi Runtime 默认关闭。启用需要挂载模型清单或直接给端点：
+
+```bash
+docker run -d \
+  --name chp-pi-ai \
+  -p 7180:7180 \
+  -v ~/chp-pi-ai-data:/storage \
+  -v ~/.pi/agent/models.json:/root/.pi/agent/models.json:ro \
+  chp-pi-ai:local
+```
+
+然后在 `/storage/setting.json` 里配置：
+
+```json
+{
+  "pi_runtime": {
+    "enabled": true,
+    "model_mode": "real",
+    "model_ref": "provider/model"
+  }
+}
+```
+
+要点：
+
+- 运行时端口由内核分配（不使用 7180/8180），**不需要**额外 `-p` 映射；它只监听容器内回环地址。
+- 内部 token 每次启动随机生成，不落盘、不下发前端，无需配置。
+- 若不想挂载模型清单，可改用 `base_url` + `api_key` + `model` 直连，但要接受密钥落在 `setting.json`。
+- 只启用 Pi、不使用其它驱动时，仍需配置至少一个可用的 `llm_providers`
+  （调度闸门当前看它），见 `.docs/design/2026-11-16-pi-runtime-integration/step4_contract.md` §12。
+
 ## 数据目录
 
 容器内使用 `/storage` 存储所有运行数据。Docker 容器的文件系统是临时的，`-v ~/chp-pi-ai-data:/storage` 将本地目录挂载到容器内，保证数据在容器删除后不丢失。
 
-目录结构：
+目录结构（启用 Pi Runtime 时额外会有 `data/pi-sessions/`）：
 
 ```text
 ~/chp-pi-ai-data/

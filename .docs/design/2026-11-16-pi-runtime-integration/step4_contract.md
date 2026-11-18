@@ -1,0 +1,274 @@
+# Pi Runtime 接入：执行契约
+
+> 状态：current（正文主体是**已落地并验证**的行为契约）。
+>
+> **例外**：§11（加急 steer 接入预留）与 §12（`Pi-only` 调度闸门）描述的是尚未实现的部分，
+> 已在各自标题里标注，不得当作现状引用。
+>
+> 本文是 `step2_technical.md` 的可执行细化，只写"怎么判定对错"，不重复产品目标。
+> 验证过程与缺陷修正见 [`.docs/note/decisions/pi-runtime-adoption.md`](../../note/decisions/pi-runtime-adoption.md)。
+
+## 1. 身份约定
+
+三个身份必须一一对应，任何一处含糊都会导致重放时重复执行副作用。
+
+| 身份 | 生成方 | 规则 | 作用 |
+|------|--------|------|------|
+| `job.id` | Python（`schedule_jobs`） | 现有主键 | 调度单元 |
+| `run_id` | Python | `job-{job_id}-a{attempt}` | 运行时幂等键 |
+| `pi_session_ref` | Node | `pisess-{uuid}` | Pi 侧上下文引用 |
+| `tool_call_id` | Pi SDK | SDK 生成 | 工具幂等键 |
+
+- `attempt` 取自 `schedule_jobs.task_data.pi_attempt`，缺省 1，非法值回退 1 并告警。
+- 同一 `(job, attempt)` 重放**必须**命中运行时 `duplicate` 分支；换 attempt 才是一次新运行。
+- `lease_epoch` 与 `attempt` 同源：新一代次 <=> 新运行，避免"代次没变却重跑"。
+
+已落地：`piDriver._build_run_id` / `_attempt` / `_lease_epoch`，有单测锁定稳定性。
+
+## 2. Run 状态机
+
+```text
+QUEUED → CLAIMED → RUNNING → SETTLING → SUCCEEDED
+                                    ↘ NEEDS_RECONCILIATION
+              ↘ FAILED        ↘ CANCELLED
+```
+
+| 状态 | 含义 | 上层动作 |
+|------|------|----------|
+| `SUCCEEDED` | 运行结束 **且** `finish_action` 已被业务侧接受 | job 标 COMPLETED |
+| `NEEDS_RECONCILIATION` | 运行结束但没有业务完成信号 | job 标 FAILED，**不自动重试** |
+| `FAILED` | 运行抛错 | job 标 FAILED |
+| `CANCELLED` | 人工中止 | job 标 CANCELLED |
+
+**结算规则（已落地）**：Node 侧只在 `run.tool_end` 且 `toolName === "finish_action"` 且 `isError === false`
+时置 `businessCompleted`。任何其它工具成功都不算完成 —— `send_chat_msg` 成功只代表发了一条消息。
+
+Python 侧 `_settle` 在非成功时抛 `TogoException`，因此 `JobConsumer` 走 FAILED 分支而不是把 job 标成
+COMPLETED。这是本设计里最容易被写错的一处：`run_task_turn` 正常返回等于"这一轮成功了"。
+
+## 3. 工具回调契约
+
+两个接口，都仅限回环来源 + 内部 token：
+
+- `POST /internal/v1/tools/schema`：运行启动前拉取工具清单（OpenAI function schema）
+- `POST /internal/v1/tools/execute`：执行单次工具调用
+
+**工具清单必须由 Python 下发**。Node 不得硬编码业务工具：参数名与必填项由业务定义，
+两边各写一份必然漂移 —— 真实运行中先后出现过 `finish_action(reason=...)` 参数不匹配、
+`send_chat_msg` 缺 `room_name` 两次事故。清单里带 `marks_turn_finish` 标记，
+由运行时据此判断"哪个工具成功即本轮结束"，不在 Node 里写死工具名。
+
+`POST /internal/v1/tools/execute` 的判定顺序：
+
+判定顺序**不可调换**：
+
+1. 非回环来源 → HTTP 403；
+2. token 不匹配 → HTTP 401；
+3. 缺 `run_id`/`tool_call_id`/`tool_name` → HTTP 400；
+4. `run_id` 未登记 → `rejected`（无法确定属于哪个 Agent/房间）；
+5. `lease_epoch` 不符 → `rejected`；
+6. 命中 `(run_id, tool_call_id)` → `duplicate`，**不重复执行业务**；
+7. 执行工具 → `ok` / `error`。
+
+顺序的理由：租约在幂等之前，否则旧代次可以靠"缓存里有结果"绕过接管检查；
+未知 run 必须最先拒绝，否则外部请求能凭空触发业务动作。
+
+已落地：`piToolBridgeService.execute_tool`，有单测覆盖第 4/5/6 条。
+
+## 4. 能力位
+
+| 属性 | 回答的问题 | Pi | native / claude_sdk / tsp |
+|------|-----------|----|---------------------------|
+| `host_managed_turn_loop` | 循环由谁驱动 | `False`（在 Node） | `True` |
+| `supports_steer` | 能否运行中插话 | **`False`（注入链路未接线）** | 默认同左列 |
+
+两者**必须分开**：合成一个属性会让"接线完成后单独打开"无法表达。`send_chat_msg` 的加急判据、
+`roomController` / `superviseController` 的 `insert_immediately` 校验都用 `supports_steer`。
+
+已落地：`AgentDriver.supports_steer` 默认沿用 `host_managed_turn_loop`（旧驱动零回归），
+Pi 显式覆写为 `False`。取值理由：加急消息目前只写进 host 侧 history，而 Pi 的循环在 Node 进程里
+读不到它。若先声明 `True`，消息会被当成已送达而**静默丢失**；声明 `False` 时用户会看到
+"已按普通消息送达"的明确降级说明。PR-004 接完 `steer_run`（含幂等键与失败回退）后改这一处即可。
+
+## 5. 功能开关
+
+| 配置 | 默认 | 说明 |
+|------|------|------|
+| `setting.pi_runtime.enabled` | `false` | 关闭时不启动任何 Node 进程 |
+| `setting.pi_runtime.model_mode` | `fake` | 无凭据也能跑通链路；`real` 必须给 `model` |
+| `setting.pi_runtime.provider` / `.model` | `anthropic` / 空 | `real` 模式的实际模型 |
+
+关闭时行为：`piRuntimeService.startup()` 直接返回，`get_endpoint()` 为 `None`；
+若仍有 Agent 使用 `pi` 驱动，`PiAgentDriver.startup()` 抛明确错误，不会静默降级到其它驱动。
+
+## 6. 进程与端口
+
+- Python 持有 Node 子进程（所有权链 `Tauri → Python → Node`），源码 / Docker / 桌面共用一套启停。
+- 端口由内核分配（`bind(0)`），**不复用 8181**：该端口是 Tauri `devUrl`，撞车会导致开发态页面打不开。
+- token 每次启动随机生成，只经环境变量传给子进程，不落盘、不下发前端。
+- 就绪判据是 stdout 的 `[PI-RUNTIME] READY` 行；进程提前退出与"还没启动完"必须区分开。
+- 停机顺序：先 `agentService.shutdown()`（关 driver 的 HTTP 客户端）→ 再 `piRuntimeService.shutdown()`。
+
+已落地：`src/service/piRuntimeService.py`、`src/appPaths.py` 的路径解析、`backend_main` 的启停编排。
+
+## 7. 打包要求
+
+| 形态 | Node 来源 | 产物位置 | 状态 |
+|------|-----------|----------|------|
+| 源码 | PATH 或 `CHP_PI_AI_NODE_BIN` | `pi-runtime/dist` + 本地 `node_modules` | 已落地 |
+| Docker | 构建阶段 `node:22-bookworm-slim` | `/opt/chp-pi-ai/pi-runtime/`，Node 在 `runtime/bin/node` | 已落地（待镜像实测） |
+| 桌面 | 构建时复制目标架构 Node | `Resources/backend/pi-runtime/bin/node` | 已落地（待 macOS 实测） |
+
+打包侧硬性检查：`dist/server.js`、`node_modules`、Node 可执行文件三者缺一即在构建期失败，
+不允许"带残缺目录进安装包，用户首次启用时才报错"。
+
+## 8. 尚未覆盖（不得描述为已具备）
+
+| 项 | 现状 | 归属 |
+|----|------|------|
+| Session 持久化 | 运行时内存登记，重启即丢 | PR-007 之后的持久化工单 |
+| 租约/幂等落库 | 进程内内存表，重启后无法判断已执行副作用 | 同上 |
+| 真实模型验收 | **已通过**（见 §9） | — |
+| 并发认领 | 未接入真实 `JobConsumer` 并发场景 | PR-007 |
+| 事件落库与断线补齐 | 事件只在运行时内存，Web 未订阅 | PR-004 剩余部分 |
+| 加急注入（steer） | 能力位为 `False`，消息按普通消息降级 | PR-004 |
+| 文件写入/命令执行 | 未向 Pi 开放，仅业务工具 | 待 Worktree 与权限校验 |
+
+## 9. 真实模型验收记录（2026-11-17）
+
+模型：`ae-commandcode/deepseek-v4.1-flash`（OpenAI 兼容端点，经 `pi_runtime.model_ref` 从
+`~/.pi/agent/models.json` 解析，密钥不写入 setting.json）。
+
+链路：源码后端（`scripts/start_backend.sh`）→ `piRuntimeService` 拉起的 Node 运行时 →
+真实模型 → 工具回调回 Python → 业务执行 → 结算。
+
+实测结果：
+
+| 步骤 | 结果 |
+|------|------|
+| 运行时启动 | `[PI-RUNTIME] READY model_mode=real`，端口内核分配 |
+| Pi 驱动连接 | `[PI] 运行时已连接` |
+| 一轮真实对话 | `status=SUCCEEDED business_completed=True events=21` |
+| 工具调用 | `send_chat_msg success=True`、`finish_action success=True` |
+| 业务可见效果 | 控制房消息列表出现 Agent 发言「你好，我是阿张，Pi 链路已通」 |
+| 停机 | 后端停止后无残留 Node 进程 |
+
+真实验收暴露并修复的三个缺陷（fake 模式都测不出来）：
+
+1. **工具回调 401**：token 只作为子进程环境传给 Node，Python 侧却读自身环境变量（为空）。
+   改为从 `piRuntimeService.get_internal_token()` 取单一来源。
+2. **工具 schema 漂移**：Node 硬编码的工具定义与 Python 签名不一致，改为 Python 下发。
+3. **失败重试拿到旧结果**：`attempt` 只在内存，重试复用同一 `run_id` 命中运行时幂等。
+   改为失败时把 `pi_attempt` 递增并落库。
+
+## 10. 已知限制（真实验收后仍然存在）
+
+| 项 | 说明 |
+|----|------|
+| 项目 LLM 配置仍是调度闸门 | 只用 Pi 驱动的部署也必须配置 `llm_providers`，否则调度不开启 |
+| 模型不调工具时无纠正机制 | 宿主驱动有 `hint_prompt` 重试，Pi 侧只靠系统提示约束；连续不调工具会落到 NEEDS_RECONCILIATION |
+| 对话未写入项目 history | 仅 `send_chat_msg` 的发言落房间消息，LLM 对话本身不入 `agent_history` |
+| 加急（steer）未接线 | `supports_steer=False`，消息按普通消息降级 |
+
+## 11. 加急（steer）接入预留（未实现）
+
+> 当前状态：**不接入**，`PiAgentDriver.supports_steer=False`，加急消息按普通消息降级并附文案说明。
+> 本节把接入所需的接口、时机、交叉条件与验收标准先定下来，避免将来重新分析一遍。
+
+### 11.1 为什么现在不接
+
+steer 的作用对象是"正在跑的 run"。而要可靠判断"这个 run 还在跑、且仍归我负责"，
+依赖 `task_runs` 的租约与状态持久化（PR-007）。现在租约只在内存，
+一旦"run 已结算但 job 仍在跑"这类状态交叉出现，注入会打到已结束的 run 上：
+Node 侧会如实返回 `rejected`，但用户看到的是"点了加急没反应" —— 比明确降级更糟。
+
+### 11.2 接口就绪情况
+
+| 层 | 内容 | 状态 |
+|----|------|------|
+| Node `/internal/v1/runs/{id}/steer` | 真调 `agent.steer({role,content,timestamp})`；按 `idempotency_key` 去重；结算后返回 `rejected` | 已就绪 |
+| Python `PiRuntimeClient.steer_run(run_id, message, idempotency_key)` | 薄封装 | 已就绪 |
+| `PiAgentDriver.steer(...)` | 对外注入方法 | **待建** |
+| 房间消息落地后触发注入 | 新分发路径 | **待建** |
+| `supports_steer` 翻转 | `False → True` | **待改（一行）** |
+
+### 11.3 幂等键规则
+
+用 `f"{room_id}:{message_seq}"`：`message_seq` 是房间内单调递增的 seq，天然唯一且稳定。
+不要用时间戳或随机值 —— 重试与 Web 重连都会重放同一条消息，随机键会让它被注入多次。
+
+### 11.4 触发点（三处，缺一不可）
+
+1. `PiAgentDriver.run_task_turn` 期间持有 `_active_run_id`（已存在），并暴露
+   `async def steer(self, message: str, idempotency_key: str) -> bool`。
+2. `ChatRoom._append_message` 在 `insert_immediately=True` 时，除现有调度推进外，
+   额外通知目标 Agent 的驱动。这条分发必须**不阻塞消息落库**：注入失败只记日志，
+   消息本身已经写入，下一轮 turn 仍会读到它。
+3. `supports_steer` 改为 `True`，让 API 层（`roomController` / `superviseController`）
+   与工具层（`send_chat_msg` 的 `insert_immediately`）放行。
+
+**不能**塞进 `AgentTurnRunner._run_turn_loop`：那个循环对 Pi 驱动根本不运行。
+
+### 11.5 交叉条件表
+
+| run 状态 | 注入结果 | 应按哪种行为处理 |
+|---|---|---|
+| 执行中 | `queued` | 正常，消息在本轮内可见 |
+| 已结算（SUCCEEDED/FAILED/CANCELLED） | `rejected` | 不报错；消息留作下一轮输入 |
+| run 不存在（超时清理） | HTTP 404 | 同上，按普通消息处理 |
+| 租约代次已被接管 | `rejected` | 同上；由 job 层决定是否重跑 |
+
+四行都要求"不把注入失败升级成用户可见错误"，否则加急会变成一种新的失败来源。
+
+### 11.6 验收用例（接入时必须补）
+
+1. 加急消息在**同一轮内**被模型读到（事件里出现该消息内容，且无需等下一轮）。
+2. 同一消息重放两次，只注入一次（幂等键生效）。
+3. run 已结算时注入返回 `rejected`，用户侧仍是"普通消息已送达"，且下一轮能读到。
+4. 注入失败不影响消息落库（DB 里有这条消息）。
+5. `supports_steer=False` 的驱动仍走既有降级文案（回归保护）。
+
+### 11.7 语义等价性待验证
+
+宿主驱动的插话边界是"当前批次已收尾"（`AgentHistoryStore.is_safe_for_immediate_insert`），
+SDK 的 `steer` 是"当前 assistant turn 结束后"注队。两者**看起来**对齐，但没有实测确认
+批次粒度是否一致。接入时要先验证一次，再决定产品文案是否需要说明延迟。
+
+## 12. `Pi-only` 部署与调度闸门（待决）
+
+### 12.1 现象
+
+即使全部 Agent 都是 `pi` 驱动、运行时也已就绪，只要没有配置项目 LLM，
+调度闸门就不开启，**整个平台启动成功但不动**：不产生 job，Pi Agent 永远收不到 turn。
+
+### 12.2 判定链
+
+```text
+schedulerService.start_schedule()
+  └── configUtil.is_initialized()          # 名字像"配置已加载"，实际语义是"LLM 已配置"
+        └── setting.llm_providers 非空    # 且 setting.is_llm_configured
+              └── 至少一个 provider.enable=True 且其下有 model.enabled=True
+```
+
+注意这个函数名有歧义：`is_initialized` 判断的是 **LLM 配置**，不是 AppConfig 是否加载。
+排查"启动后不动"时容易看错方向。
+
+### 12.3 Pi-only 实际还会踩到的点
+
+| 功能 | 无 LLM 配置时 |
+|------|---------------|
+| 调度 | 阻塞（`BLOCKED`），不产生 job |
+| Agent 构建 | 只打 warning，仍会创建（`default_model=None` 不阻断）；Pi 驱动不使用它 |
+| 手动压缩 `/agents/{id}/compact.json` | 失败：`resolve_model(None)` → `primary@system` → 无配置即 raise |
+| 视觉兜底 | Pi 驱动不经过该路径，无影响 |
+
+### 12.4 三个候选方案
+
+| 方案 | 做法 | 代价 |
+|------|------|------|
+| A 不改 | Pi-only 用户也要配一个 LLM provider | 最省事；但"我明明只用 Pi" 的用户会困惑 |
+| B 保守放宽 | 仅当**所有已启用 team 的 Agent 都是 `pi` 驱动**且运行时就绪时放行 | 条件明确；混合团队仍要求 LLM 配置（那时确实需要） |
+| C 完全放宽 | 闸门改为"存在任一可用推理后端"（LLM 或 Pi 运行时） | 混合团队里 native/tsp Agent 会在 turn 时才失败，需要额外的不可调度标记 |
+
+倾向 **B**：它不会把"用了 native 驱动但没配 LLM"的团队拖进运行期失败。
+选定后再改 `schedulerService.start_schedule()` 与 `systemController` 的 `not_running_reason` 文案。

@@ -415,6 +415,21 @@ application = tornado.web.Application([
 ], **tornado_settings)
 ```
 
+### 内部接口（不经过 `BaseHandler`）
+
+面向本机其它进程（目前只有 Pi Runtime）的接口**不要**继承 `BaseHandler`：
+
+- `BaseHandler` 那套是给浏览器用的（用户 token、CORS 白名单、只读模式拦截），
+  内部进程调用没有这些语义，套上去只会多一层误用空间。
+- 内部接口自己校验：来源必须是回环地址 + 内部 token，二者缺一即拒。
+
+现成实现见 `controller/piInternalToolsController.py` 的 `_PiInternalBaseHandler`
+（`_is_loopback` 兼容 `::ffff:127.0.0.1`；token 比较用常量时间）。
+对应的两个路由是 `/internal/v1/tools/schema` 与 `/internal/v1/tools/execute`。
+
+注意：内部 token 的来源是 `piRuntimeService.get_internal_token()`，**不要读 `os.environ`**
+—— token 只作为子进程环境传给 Node，本进程并没有这个变量。
+
 ### 路由参数
 
 使用 `(\d+)` 匹配数值 ID，`([^/]+)` 匹配字符串参数，参数按顺序传递给 handler 方法：

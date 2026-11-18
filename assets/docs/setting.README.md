@@ -207,6 +207,37 @@
 }
 ```
 
+## `pi_runtime` 配置
+
+Pi Runtime 是独立的 Node sidecar，承载 Pi SDK 的模型对话与工具循环。
+**默认关闭**；关闭时后端不会启动任何 Node 进程。
+
+| 字段 | 默认 | 说明 |
+| :--- | :--- | :--- |
+| `enabled` | `false` | 是否启用。开启前需确认 `pi-runtime/` 已构建（源码模式）或随包分发（打包模式） |
+| `model_mode` | `fake` | `fake` 用内置假模型跑通链路（无需凭据）；`real` 走真实模型 |
+| `model_ref` | 空 | 形如 `provider/model`，从 `models_file` 解析 Provider 与密钥。**推荐方式**，密钥不用复制到本文件 |
+| `models_file` | 空 | Pi 模型清单路径；为空表示 `~/.pi/agent/models.json` |
+| `provider` / `model` | `anthropic` / 空 | 不使用 `model_ref` 时，走内置 Provider 模块 |
+| `base_url` / `api_key` / `api` | 空 / 空 / `openai-completions` | 直连自定义端点；密钥会落在本文件，仅建议临时验证 |
+
+示例（复用已有 Pi 模型清单，密钥不出现明文）：
+
+```json
+{
+  "pi_runtime": {
+    "enabled": true,
+    "model_mode": "real",
+    "model_ref": "ae-commandcode/deepseek-v4.1-flash"
+  }
+}
+```
+
+注意：`model_mode=real` 时必须能定位到具体模型（`model_ref` 或 `model` 二选一），
+否则启动即报错 —— 这比"用了默认模型但记录里看不出来"更好排查。
+
+运行时端口由内核分配，内部 token 每次启动随机生成，都不需要在这里配置。
+
 ## `auth` 配置
 
 API 鉴权配置，用于保护后端接口：
@@ -449,6 +480,38 @@ Example:
   }
 }
 ```
+
+## `pi_runtime` Configuration
+
+Pi Runtime is a separate Node sidecar that hosts the Pi SDK conversation loop and tool
+execution. It is **disabled by default**; when disabled the backend starts no Node process.
+
+| Field | Default | Description |
+| :--- | :--- | :--- |
+| `enabled` | `false` | Enable it. Requires `pi-runtime/` to be built (source mode) or shipped with the package |
+| `model_mode` | `fake` | `fake` runs the whole chain with a built-in faux model (no credentials); `real` uses a real model |
+| `model_ref` | empty | `provider/model`, resolved from `models_file`. **Recommended**: keeps the key out of this file |
+| `models_file` | empty | Path to the Pi model inventory; empty means `~/.pi/agent/models.json` |
+| `provider` / `model` | `anthropic` / empty | Used only when `model_ref` is not set |
+| `base_url` / `api_key` / `api` | empty / empty / `openai-completions` | Direct endpoint; the key lands in this file, so prefer `model_ref` |
+
+Example (reusing an existing Pi model inventory, no plaintext key):
+
+```json
+{
+  "pi_runtime": {
+    "enabled": true,
+    "model_mode": "real",
+    "model_ref": "ae-commandcode/deepseek-v4.1-flash"
+  }
+}
+```
+
+Note: with `model_mode=real` you must be able to identify a concrete model (`model_ref` or
+`model`), otherwise startup fails — clearer than silently running some default model.
+
+The runtime's port is allocated by the kernel and its internal token is generated per start;
+neither needs to be configured here.
 
 ## `auth` Configuration
 

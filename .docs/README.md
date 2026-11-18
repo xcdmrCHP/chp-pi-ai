@@ -50,6 +50,7 @@
 | 改后端分层代码 | `project-preferences.md` → `current/02_mvc/` → `code-rule/` |
 | 改 Agent 调度 / 任务 / 记忆 | `current/04_agent/`（`scheduling_logic` → `task_lifecycle` → `token_compaction`） |
 | 改 LLM 接入 | `current/05_llm/`（`configuration` → `request_rules` → `retry_and_error`） |
+| 改 / 排查 Pi Runtime | `design/2026-11-16-pi-runtime-integration/step4_contract.md` → `current/04_agent/driver_architecture.md` → `current/development.md`（Pi Runtime 一节）→ `note/decisions/pi-runtime-adoption.md` |
 | 改前端 | `code-rule/frontend.md` → `current/frontend/` → `plans/backlog/frontend_ui_duplication.md` |
 | 跑测试 / 排查环境 | `current/07_test/`（`execution_architecture` → `unit_integration_boundary` → `local_env_selfcheck`） |
 | 打包发布 | `manual/RELEASE_HANDBOOK.md` → `current/10_release/` → `tauri/README.md` |

@@ -42,6 +42,11 @@
     - 频繁使用 `patch_infer` 注入剧本式 Mock 响应。
 - **示例**: 多 Agent 对话轮次推进、持久化状态恢复、Tool Call 执行链路。
 
+其中 `tests/integration/test_pi_runtime_spike/` 依赖外部 Node 与 `pi-runtime/dist` 构建产物：
+缺少任一条件时**整体 skip**（不是失败）。因此在没构建 Pi Runtime 的环境里，
+默认套件的通过数量会少 2 项，这是预期行为，不是漏测。跨进程链路的真实验收见
+`.docs/design/2026-11-16-pi-runtime-integration/step4_contract.md` §9。
+
 ### 1.4 API 测试 (API Tests)
 - **目录**: `tests/api/`
 - **目标**: 验证 HTTP/WebSocket 接口的协议正确性、序列化与反序列化逻辑。

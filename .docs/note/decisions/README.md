@@ -25,6 +25,6 @@
 | [driver_vs_subclass.md](./driver_vs_subclass.md) | 用 `Agent + Driver` 组合而不是每种实现一个 `Agent` 子类 | current |
 | [scheduler_init_gate.md](./scheduler_init_gate.md) | 未配置 LLM 时对调度链路加闸门，避免首启即报错并遗留失败态 | current |
 | [docs-governance-restructure.md](./docs-governance-restructure.md) | `docs/` → `.docs/` 的知识分层，以及 Agent 规则并入公开偏好 | current |
-| [pi-runtime-adoption.md](./pi-runtime-adoption.md) | 接入 Pi Runtime 的三项 SPIKE 结论与对工单的修正 | current |
+| [pi-runtime-adoption.md](./pi-runtime-adoption.md) | Pi Runtime 接入决策：SPIKE 结论、真实验收暴露的三个缺陷、当前限制 | current |
 
 相关：当前 Driver 实现的说明见 `../../current/04_agent/driver_architecture.md`。

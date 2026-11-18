@@ -1,6 +1,10 @@
 # Pi Runtime 接入：开发任务表
 
-> 状态：plan（未开工）。任务编号与 `step2_technical.md` 章节对应；完成一项就把结论回写到 `.docs/current/`，不要只改本文。
+> 状态：plan（**PR-001~PR-004 的主体已完成**，其余未开工）。任务编号与 `step2_technical.md`
+> 章节对应；完成一项就把结论回写到 `.docs/current/`，不要只改本文。
+>
+> 完成状态以 `.docs/note/decisions/pi-runtime-adoption.md` 与
+> [`step4_contract.md`](./step4_contract.md) 为准（那两份记录已实现的事实）。
 >
 > 产品与验收：[step1_product.md](./step1_product.md)｜技术设计：[step2_technical.md](./step2_technical.md)
 
@@ -34,10 +38,10 @@ SPIKE 结论已写入 [`.docs/note/decisions/pi-runtime-adoption.md`](../../note
 
 | 工单 | 依赖 | 目标代码/页面 | 可验收交付 |
 |---|---|---|---|
-| PR-001 基线 | 无 | 本仓 Fork、测试与 CI | 现有行为不回归，新路径有功能开关可关闭 |
-| PR-002 Runtime 骨架 | PR-001 | `pi-runtime/` | 健康检查、创建 Session、调用测试模型；**同时验证 sidecar 打包与退出** |
-| PR-003 Pi Driver | PR-002 | `src/constants.py`、`agentService/driver/{factory,piDriver}.py` | Python 发起 Pi Run，准确接收结果 |
-| PR-004 工具与事件 | PR-003 | `togoBridge.ts`、Python 内部工具接口、WebSocket | `send_chat_msg` / `finish_action` 由 Python 校验并幂等执行 |
+| PR-001 基线 | 无 | 本仓 Fork、测试与 CI | **已完成**：既有测试全绿，Pi 有开关且默认关闭 |
+| PR-002 Runtime 骨架 | PR-001 | `pi-runtime/` | **已完成**：健康检查、Session、run、事件游标、abort/steer、sidecar 退出；Docker 与桌面打包脚本已接 |
+| PR-003 Pi Driver | PR-002 | `src/constants.py`、`agentService/driver/{factory,piDriver}.py` | **已完成**：`DriverType.PI` + 真实模型验收通过 |
+| PR-004 工具与事件 | PR-003 | `togoBridge.ts`、Python 内部工具接口、WebSocket | **部分完成**：工具 schema 下发、幂等执行、结算校验已通；**WebSocket 事件推送未做**，加急需 §11 接线 |
 | PR-005 Project/Repository | PR-001 | 模型、迁移、`projectService.py`、`repositoryService.py` | 创建普通目录项目，注册两个 Git 仓库 |
 | PR-006 Model Pool | PR-003、PR-005 | `modelPoolService.py`、Pi 模型解析、模型配置页 | 能力筛选、优先级/轮询、记录实际使用模型 |
 | PR-007 TaskRun | PR-004、PR-005 | `taskRunService.py`、`jobConsumer.py`、`schedulerService.py` | 原子认领、租约、恢复、去重与事件重放 |

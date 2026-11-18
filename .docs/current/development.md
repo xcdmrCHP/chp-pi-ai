@@ -14,6 +14,7 @@
 | TUI | Textual | `tui/` |
 | Web 前端 | Vue 3 + Vite + TypeScript | `frontend/`，手写 UI 组件，无第三方组件库 |
 | 桌面外壳 | Tauri v2（Rust）+ PyInstaller | `tauri/` |
+| Agent 运行时（可选） | Node.js ≥ 22.19 + TypeScript + Pi SDK 1.5.2 | `pi-runtime/`，默认关闭；由 Python 以子进程管理 |
 
 ## 2. 仓库结构
 
@@ -34,6 +35,7 @@ chp-pi-ai/
 ├── frontend/                # Web 前端（Vue 3）
 ├── tui/                     # 终端前端（Textual）
 ├── tauri/                   # 桌面外壳（Rust）+ 打包脚本，说明见 tauri/README.md
+├── pi-runtime/              # Pi Agent Runtime（Node + TypeScript，默认不启用）
 ├── assets/                  # 静态资源（preset、i18n、migrate、skills、icons、execute）
 ├── scripts/                 # 启停、测试、构建、校验脚本
 ├── tests/                   # unit / integration / lifecycle / api / e2e / real
@@ -83,6 +85,33 @@ python3 tauri/scripts/build_desktop.py [--arch arm64|x86_64] [--action ...]
 - 桌面后端由 `CHP_PI_AI_DESKTOP=1` 标识：强制监听 `127.0.0.1`、强制开启 token 鉴权。
 - Rust 管理 `~/.chp-pi-ai/desktop.json`（端口 + token），Python 管理 `setting.json`。
 - 桌面日志汇聚在 `~/.chp-pi-ai/logs/desktop/desktop.log`；细节见 `tauri/README.md`。
+
+### Pi Runtime（可选）
+
+`pi-runtime/` 是 Node + TypeScript 的 sidecar，承载 Pi SDK 的模型对话与工具循环。
+由 Python 以子进程方式拉起，**默认不启动**。
+
+启用条件：
+
+1. 构建产物存在：`cd pi-runtime && npm install && npm run build`
+2. Node >= 22.19（或设置 `CHP_PI_AI_NODE_BIN` 指向具体二进制）
+3. `setting.json` 中 `pi_runtime.enabled=true`；`model_mode=real` 时给 `pi_runtime.model_ref`
+   （形如 `provider/model`，从 `~/.pi/agent/models.json` 解析，密钥不用抄进 setting.json）
+   或直接用 `pi_runtime.model` + `base_url` + `api_key`
+
+启停行为：
+
+- 端口由内核分配（不使用 8181，那是 Tauri devUrl），token 每次随机生成且不落盘
+- 就绪判据是子进程 stdout 的 `[PI-RUNTIME] READY` 行；超时或提前退出会报错
+- 停机由 `backend_main` 在 `agentService.shutdown()` 之后触发，先关 stdin 再兜底强杀
+- 未启用时 `get_endpoint()` 返回 `None`；此时使用 `pi` 驱动的 Agent 启动即报错，不会静默降级
+
+自检：
+
+```bash
+cd pi-runtime && npm run build && node scripts/smoke.mjs
+.venv/bin/python -m pytest tests/unit/test_pi_runtime_service.py -q
+```
 
 ## 4. 测试
 

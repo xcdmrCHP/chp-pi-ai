@@ -1,7 +1,12 @@
-# Pi Runtime 接入：SPIKE 验证结论
+# Pi Runtime 接入：决策与验证结论
 
-> 状态：current（已验证结论）。本记录回答 `.docs/design/2026-11-16-pi-runtime-integration/step3_tasks.md` §0 的三个问题。
-> 设计正文仍是 `plan`，本文只记录**已经跑出来的事实**。
+> 状态：current（已落地并在真实模型上验收）。本记录包含两部分：
+> SPIKE 阶段的三项结论，以及正式接入后**真实验收暴露的缺陷与修正**。
+> 设计正文见 `.docs/design/2026-11-16-pi-runtime-integration/`，
+> 已实现的行为契约见 [`step4_contract.md`](../../design/2026-11-16-pi-runtime-integration/step4_contract.md)。
+>
+> 决策要点：Pi 承载模型对话与工具循环，Python 只管业务；`host_managed_turn_loop=False`；
+> `supports_steer` 是独立能力位；结算必须有 `finish_action` 业务信号；工具清单由 Python 下发。
 
 ## 背景
 
@@ -55,11 +60,63 @@
 ## 复现方式
 
 ```bash
+# 运行时自身协议（无需凭据）
 cd pi-runtime && npm install && npm run build && node scripts/smoke.mjs
+
+# Python ↔ Node 端到端（无需凭据，fake 模型）
 cd .. && .venv/bin/python -m pytest tests/integration/test_pi_runtime_spike -q
+
+# 真实模型：在 setting.json 配 pi_runtime.enabled=true + model_mode=real + model_ref
+./scripts/start_backend.sh
+# 然后把某个 Agent 的 driver 改为 pi，向它的控制房发一条消息
 ```
 
 烟测无需 API 凭据：`modelResolver` 在 `CHP_PI_AI_RUNTIME_MODEL_MODE=fake` 下用 pi-ai 自带的 faux provider 编造脚本化回复，验证的是集成契约而非模型质量。切真实模型只需设 `CHP_PI_AI_RUNTIME_MODEL_MODE=real` 与 provider/model 环境变量。
+
+## 正式接入后的真实验收（2026-11-17）
+
+模型 `ae-commandcode/deepseek-v4.1-flash`（OpenAI 兼容端点），在运行中的源码服务里
+跑完一轮：`SUCCEEDED` / `business_completed=True` / Agent 在聊天室实际发言。
+
+这一轮暴露了三个 **fake 模式测不出来** 的缺陷，全部已修：
+
+### 1. 工具回调 401
+
+token 只作为**子进程**环境传给 Node，Python 侧却读自己的 `os.environ`（为空），
+于是 Node 带着正确 token 打过来，服务端期望值是空串。
+
+修正：`piRuntimeService.get_internal_token()` 作为单一来源，controller 从它取；
+环境变量仅作手工联调回落。这条教训适用于任何"子进程凭据"场景：
+**给子进程的配置不等于本进程的配置**。
+
+### 2. 工具 schema 与业务签名漂移
+
+Node 侧硬编码了 `finish_action(reason)` 与 `send_chat_msg(msg)`，
+而 Python 真实签名是 `confirm_no_need_talk` 和 `(room_name, msg, insert_immediately)`。
+模型每次调用都被判成参数错误，日志里是一串 `Invalid arguments for function`。
+
+修正：新增 `POST /internal/v1/tools/schema`，运行时在启动 run 前向 Python 拉取
+OpenAI function schema，Node 里不再出现任何业务工具名；结束类工具由 schema 的
+`marks_turn_finish` 标记。**协议定义只能有一份**，否则两边必然漂移。
+
+### 3. 失败重试拿到旧结果
+
+`attempt` 只在内存（默认 1），job 重跑时复用同一 `run_id`，运行时按幂等返回上次结果。
+日志里表现为"两次执行、events 都是 41、完全相同" —— 等于永远不重试。
+
+修正：失败时把 `pi_attempt` 递增并落库（新增 `update_job_task_data`），
+重试才是一次真正的新运行；同时给运行日志补了 `_summarize_events`（模型文本 + 工具名），
+正是它让"工具调用成功但返回 401"一眼可见。
+
+## 已知限制与未决项
+
+| 项 | 现状 | 归属 |
+|----|------|------|
+| 加急（steer） | `supports_steer=False`，明确降级；接线清单见 step4_contract §11 | 等 PR-007 租约落库 |
+| `Pi-only` 部署 | 仍被调度闸门拦住（看 `llm_providers`）；候选方案 B 见 step4_contract §12 | 待产品决策 |
+| 模型不调工具 | 无纠正机制（宿主有 `hint_prompt` 重试），落到 NEEDS_RECONCILIATION | PR-004 后续 |
+| 对话写入 history | 仅 `send_chat_msg` 的发言落房间消息，LLM 对话不入 `agent_history` | PR-004 后续 |
+| Session / 租约 / 幂等落库 | 全在内存，重启需人工核查，不自动重放 | PR-007 |
 
 ## 对正式工单的影响
 

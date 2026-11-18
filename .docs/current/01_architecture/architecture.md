@@ -90,7 +90,8 @@ src/
 │   │       ├── factory.py              # 驱动工厂
 │   │       ├── nativeDriver.py         # 原生 OpenAI API 驱动
 │   │       ├── tspDriver.py            # TSP 协议驱动
-│   │       └── claudeSdkDriver.py      # Claude Agent SDK 驱动
+│   │       ├── claudeSdkDriver.py      # Claude Agent SDK 驱动
+│   │       └── piDriver.py             # Pi Runtime 驱动（循环在 Node 侧）
 │   │
 │   └── funcToolService/        # 工具注册与执行服务
 │
@@ -189,15 +190,22 @@ src/
 
 ### 5.4 LLM 驱动层（`agentService/driver/`）
 
-采用**策略模式**，支持三种驱动：
+采用**策略模式**，支持四种驱动：
 
-| 驱动类型 | 说明 |
-|---|---|
-| `NATIVE` | 原生 OpenAI 兼容 API |
-| `TSP` | TSP 协议驱动（Thinking-Step Protocol） |
-| `CLAUDE_SDK` | Claude Agent SDK 原生驱动 |
+| 驱动类型 | 说明 | 循环归属 | 运行中插话 |
+|---|---|---|---|
+| `NATIVE` | 原生 OpenAI 兼容 API | Python | 支持 |
+| `TSP` | TSP 协议驱动（Thinking-Step Protocol） | Python | 支持 |
+| `CLAUDE_SDK` | Claude Agent SDK 原生驱动 | Python | 支持 |
+| `PI` | Pi Agent Runtime（Node sidecar，默认关闭） | **Node** | 暂不支持（如实降级） |
 
 驱动由 `factory.py` 根据 `AgentDriverConfig.driver_type` 工厂创建。
+
+「循环归属」由 `host_managed_turn_loop` 表达：`True` 表示宿主管线自己驱动
+「调模型 → 跑工具」；`PI` 为 `False`，整轮交给 Node 运行时。
+「运行中插话」由独立的 `supports_steer` 表达，**不能**由前者推导 —— 两者回答的是不同问题。
+`PI` 的 `supports_steer` 当前为 `False`：加急注入链路未接线，消息按普通消息降级并附说明。
+接入预留见 `.docs/design/2026-11-16-pi-runtime-integration/step4_contract.md` §11。
 
 ### 5.5 上下文压缩（`compact.py`）
 
@@ -247,6 +255,11 @@ AppConfig
 | GET/PUT | `/teams/{id}/dept_tree.json` | 部门树查询/更新 |
 | GET | `/activities.json` | 全局活动记录 |
 | GET | `/agents/{id}/activities.json?exclude=TYPE` | Agent 活动记录，支持重复 `exclude` 参数排除指定类型（如 `?exclude=AGENT_STATE`） |
+| POST | `/internal/v1/tools/schema` | **内部**：给 Pi Runtime 下发本次运行的工具清单 |
+| POST | `/internal/v1/tools/execute` | **内部**：Pi Runtime 回调执行单次工具 |
+
+`/internal/v1/*` 两个接口只服务本机 Node 进程：校验来源必须是回环地址 + 内部 token，
+浏览器与外部网络不可用。它们不出现在前端 API 清单里，也不参与 CORS 白名单。
 
 ---
 
@@ -299,7 +312,7 @@ AppConfig
 | 枚举 | 说明 |
 |---|---|
 | `LlmServiceType` | LLM 服务类型（openai-compatible / anthropic / google / deepseek） |
-| `DriverType` | Agent 驱动类型（native / tsp / claude_sdk） |
+| `DriverType` | Agent 驱动类型（native / tsp / claude_sdk / pi） |
 | `RoomType` | 房间类型（PRIVATE / GROUP） |
 | `RoomState` | 房间状态（INIT / SCHEDULING / IDLE） |
 | `AgentStatus` | Agent 状态（ACTIVE / IDLE / FAILED） |
@@ -325,7 +338,7 @@ schedulerService（监听 ROOM_STATUS_CHANGED）
     ▼
 jobConsumer → AgentTurnRunner.run()
     │  1. 构建 Prompt
-    │  2. 调用 LLM Driver（nativeDriver / tspDriver / claudeSdkDriver）
+    │  2. 调用 LLM Driver（nativeDriver / tspDriver / claudeSdkDriver / piDriver）
     │  3. 解析工具调用 → funcToolService 执行
     │  4. 追加历史 → 继续 host loop
     │  5. 发送回复到房间
