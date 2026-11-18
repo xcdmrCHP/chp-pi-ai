@@ -58,7 +58,10 @@ class _FakeHost:
         self.gt_agent = type("GtAgent", (), {"id": 1, "name": "spike-agent"})()
         self.system_prompt = "你是验证用的 Agent。"
         self.agent_workdir = str(REPO_ROOT)
-        self._history = type("History", (), {"messages": [type("Msg", (), {"role": "user", "content": user_prompt})()]})()
+        # 贴近真实 AgentHistoryStore：可迭代的 history item，每条带 .role 与 .message.content。
+        message = type("Msg", (), {"content": user_prompt})()
+        item = type("Item", (), {"role": "user", "message": message})()
+        self._history = type("History", (), {"__iter__": lambda _self: iter([item])})()
         self.tool_registry = type("Registry", (), {})()
 
 
@@ -92,21 +95,57 @@ async def _start_internal_api(port: int, recorded: list[dict[str, Any]]) -> Any:
     # 不要在这里改 sys.path：tests/conftest.py 已经把 src 加入，重复插入会让同一模块
     # 出现两个实例，全局单例（ormService / configUtil）随之分裂。
     from controller.piInternalToolsController import (
+        PiInternalToolSchemaHandler,
         PiInternalToolsHandler,
-        register_run,
-        register_tool_handler,
     )
+    from service import piToolBridgeService, funcToolService
 
-    async def send_chat_msg(run_id: str, args: dict[str, Any]) -> tuple[bool, str]:
-        recorded.append({"run_id": run_id, "tool": "send_chat_msg", "args": args})
-        return False, "消息已发送"
+    async def fake_run_tool_call(function_args: str, context=None):
+        """替代真实工具执行，只在测试里记录调用并返回业务结论。"""
+        payload = json.loads(function_args or "{}")
+        tool_name = getattr(context, "tool_name", "")
+        recorded.append({"tool": tool_name, "args": payload})
+        if tool_name == "finish_action":
+            return {"success": True, "message": "本轮已结束"}
+        return {"success": True, "message": "消息已发送"}
 
-    async def finish_action(run_id: str, args: dict[str, Any]) -> tuple[bool, str]:
-        recorded.append({"run_id": run_id, "tool": "finish_action", "args": args})
-        return True, "本轮已结束"
+    func_tool_patcher = patch.object(funcToolService, "run_tool_call", fake_run_tool_call)
+    func_tool_patcher.start()
 
-    register_tool_handler("send_chat_msg", send_chat_msg)
-    register_tool_handler("finish_action", finish_action)
+    async def fake_describe_tools(run_id: str):
+        """固定工具清单：真实实现要查 DB 取 Agent 授权，本验证只关心协议与链路。"""
+        run_ctx = piToolBridgeService._runs.get(run_id)
+        if run_ctx is None:
+            return {"status": "rejected", "message": "未知运行", "tools": []}
+        return {
+            "status": "ok",
+            "tools": [
+                {
+                    "type": "function",
+                    "function": {
+                        "name": "send_chat_msg",
+                        "description": "在当前聊天室发送一条消息",
+                        "parameters": {
+                            "type": "object",
+                            "properties": {"room_name": {"type": "string"}, "msg": {"type": "string"}},
+                            "required": ["room_name", "msg"],
+                        },
+                    },
+                },
+                {
+                    "type": "function",
+                    "function": {
+                        "name": "finish_action",
+                        "description": "结束本轮行动",
+                        "parameters": {"type": "object", "properties": {}},
+                    },
+                    "marks_turn_finish": True,
+                },
+            ],
+        }
+
+    describe_patcher = patch.object(piToolBridgeService, "describe_tools", fake_describe_tools)
+    describe_patcher.start()
 
     token_patcher = patch(
         "controller.piInternalToolsController._internal_token",
@@ -114,10 +153,13 @@ async def _start_internal_api(port: int, recorded: list[dict[str, Any]]) -> Any:
     )
     token_patcher.start()
 
-    app = tornado.web.Application([(r"/internal/v1/tools/execute", PiInternalToolsHandler)])
+    app = tornado.web.Application([
+        (r"/internal/v1/tools/execute", PiInternalToolsHandler),
+        (r"/internal/v1/tools/schema", PiInternalToolSchemaHandler),
+    ])
     server = app.listen(port, address="127.0.0.1")
     # 把 patcher 一起返回，由调用方在 finally 里停止，避免 patch 泄漏到后续用例。
-    return server, register_run, token_patcher
+    return server, piToolBridgeService, (token_patcher, func_tool_patcher, describe_patcher)
 
 
 async def _wait_ready(proc: subprocess.Popen[bytes], timeout: float = 20.0) -> None:
@@ -141,18 +183,27 @@ async def test_pi_driver_end_to_end(tmp_path: Path) -> None:
     recorded: list[dict[str, Any]] = []
 
     runtime = _start_runtime(runtime_port)
-    server, register_run, token_patcher = await _start_internal_api(api_port, recorded)
+    server, bridge, patchers = await _start_internal_api(api_port, recorded)
     try:
         await _wait_ready(runtime)
 
+        from unittest.mock import AsyncMock, patch
+
+        from constants import DriverType
+        from service.agentService.driver import piDriver as pi_driver_module
         from service.agentService.driver.base import AgentDriverConfig
         from service.agentService.driver.piDriver import PiAgentDriver
+
+        # 活动记录需要真实 GtAgent（team_id 等），本验证只关心驱动行为，替换为可断言的替身。
+        add_activity = AsyncMock()
+        activity_patcher = patch.object(pi_driver_module.agentActivityService, "add_activity", add_activity)
+        activity_patcher.start()
 
         host = _FakeHost("请向团队报告并在完成后结束本轮")
         driver = PiAgentDriver(
             host,  # type: ignore[arg-type]
             AgentDriverConfig(
-                driver_type="native",  # 原型阶段不改 DriverType 枚举，仅用 options 指定运行时
+                driver_type=DriverType.PI,
                 options={
                     "runtime_url": f"http://127.0.0.1:{runtime_port}",
                     "runtime_token": INTERNAL_TOKEN,
@@ -164,12 +215,11 @@ async def test_pi_driver_end_to_end(tmp_path: Path) -> None:
 
         # host_managed_turn_loop 必须为 False：Pi 拥有循环，宿主管线不能再驱动一遍。
         assert driver.host_managed_turn_loop is False
+        # steer 注入尚未接线，能力位如实为 False（加急会降级为普通消息）。
+        assert driver.supports_steer is False
 
         await driver.startup()
-        job = type("Job", (), {"id": 42, "task_data": {}})()
-
-        # 预置运行上下文与剧本：脚本里让 Pi 先发言再结束。
-        register_run("job-42-0", 1)
+        job = type("Job", (), {"id": 42, "task_data": {}, "job_type": "ROOM_MESSAGE"})()
 
         original_start = driver._client.start_run  # type: ignore[union-attr]
 
@@ -178,8 +228,8 @@ async def test_pi_driver_end_to_end(tmp_path: Path) -> None:
             kwargs["fake_script"] = {
                 "text": "已报告",
                 "tools": [
-                    {"name": "send_chat_msg", "args": {"msg": "脚手架就绪"}},
-                    {"name": "finish_action", "args": {"reason": "完成"}},
+                    {"name": "send_chat_msg", "args": {"room_name": "研发部", "msg": "脚手架就绪"}},
+                    {"name": "finish_action", "args": {}},
                 ],
             }
             return await original_start(**kwargs)
@@ -191,14 +241,20 @@ async def test_pi_driver_end_to_end(tmp_path: Path) -> None:
         result = driver.last_run_result
         assert result is not None
         assert result.succeeded, f"运行未成功: status={result.status} error={result.error}"
+        # run_id 由 job 与 attempt 决定，重放时才能命中运行时的 duplicate 分支。
+        assert result.run_id == "job-42-a1", result.run_id
+        # 结算必须落一条活动记录，状态取自 run 结果。
+        assert add_activity.await_count == 1
 
         # 两条工具调用都被转发到 Python 并执行
         tools = [item["tool"] for item in recorded]
         assert tools == ["send_chat_msg", "finish_action"], tools
         await driver.shutdown()
+        activity_patcher.stop()
     finally:
         server.stop()
-        token_patcher.stop()
+        for patcher in patchers:
+            patcher.stop()
         # SPIKE-2：关闭 stdin 后运行时必须自行退出，不能留孤儿进程。
         if runtime.stdin is not None:
             runtime.stdin.close()
@@ -215,11 +271,13 @@ async def test_duplicate_finish_action_is_idempotent(tmp_path: Path) -> None:
     """同一 tool_call_id 重放只执行一次副作用。"""
     api_port = _free_port()
     recorded: list[dict[str, Any]] = []
-    server, register_run, token_patcher = await _start_internal_api(api_port, recorded)
+    server, bridge, patchers = await _start_internal_api(api_port, recorded)
     try:
         import aiohttp
 
-        register_run("run-dup", 1)
+        bridge.register_run(
+            "run-dup", agent_id=1, team_id=1, lease_epoch=1, room_id=None, job_id=1
+        )
         url = f"http://127.0.0.1:{api_port}/internal/v1/tools/execute"
         payload = {
             "run_id": "run-dup",
@@ -246,4 +304,6 @@ async def test_duplicate_finish_action_is_idempotent(tmp_path: Path) -> None:
         assert rejected["status"] == "rejected"
     finally:
         server.stop()
-        token_patcher.stop()
+        for patcher in patchers:
+            patcher.stop()
+        bridge.reset()

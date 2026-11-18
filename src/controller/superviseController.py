@@ -44,7 +44,7 @@ class AgentSuperviseHandler(BaseHandler):
         if request.insert_immediately:
             ai_agents = [a for a in agentService.get_room_agents(room.room_id) if a.gt_agent.id == agent_id]
             assertUtil.assertTrue(
-                len(ai_agents) > 0 and ai_agents[0].host_managed_turn_loop,
+                len(ai_agents) > 0 and ai_agents[0].supports_steer,
                 error_message="insert_immediately is not supported for this agent's driver",
                 error_code="immediate_insert_driver_not_supported",
             )

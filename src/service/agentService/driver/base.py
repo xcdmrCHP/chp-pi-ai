@@ -66,6 +66,16 @@ class AgentDriver:
     def host_managed_turn_loop(self) -> bool:
         return False
 
+    @property
+    def supports_steer(self) -> bool:
+        """是否支持在运行中向本轮注入新消息（产品上的「加急」）。
+
+        与 `host_managed_turn_loop` 分开定义：后者描述「循环由谁驱动」，这里是
+        「能否中途插话」。两者在旧驱动上恰好一致（宿主管循环 → 随时可插），所以
+        默认沿用其值以免回归；把循环交给外部进程的驱动（如 Pi）必须显式覆写。
+        """
+        return self.host_managed_turn_loop
+
     def get_exec_env(self) -> ExecEnvState:
         """当前执行环境快照；不支持容器的驱动恒为宿主环境。"""
         return ExecEnvState()

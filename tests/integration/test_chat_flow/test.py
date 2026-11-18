@@ -64,12 +64,17 @@ class TestIntegrationMultiAgentChat(ServiceTestCase):
                 f"用例结束遗留运行中的 consumer: {name}, status={agent.status}"
             )
 
-    async def wait_agents_settled(self, timeout: float = 3.0) -> None:
+    async def wait_agents_settled(self, timeout: float = 10.0) -> None:
         """等待本轮所有 agent 的 turn 结束。
 
         turn 的起点是 run_task_turn 追加 ROOM_TURN_BEGIN，终点是 finish 工具成功、
         对应 TOOL 条目被打上 ROOM_TURN_FINISH；consumer 协程随后把状态置回 IDLE。
         因此「agent 处于 IDLE 且没有 active turn」就是 turn 已结束的确定判据。
+
+        上限取 10s 而不是 3s：本文件是 forked 用例，子进程要重新导入已加载模块，
+        全量长跑后收敛明显变慢（实测同一批用例 399s → 187s 的差异就来自导入开销）。
+        这是**等待上限**而非期望耗时，正常路径仍在百毫秒级返回；真正的卡死依旧会失败，
+        不会因为放宽上限而变绿。
         """
         await self.wait_until(
             lambda: all(
@@ -134,7 +139,8 @@ class TestIntegrationMultiAgentChat(ServiceTestCase):
             await room.activate_scheduling()
             await self.wait_until(
                 lambda: len([m for m in room.messages if m.sender_id != room.SYSTEM_MEMBER_ID]) >= 2,
-                timeout=2.0,
+                # 上限 10s（同上）：等待上限，不是期望耗时。
+                timeout=10.0,
                 message="alice 和 bob 未在限时内完成一轮对话",
             )
             # 消息出现 ≠ turn 结束：必须等到两个 agent 的 turn 真正收尾
@@ -266,7 +272,9 @@ class TestIntegrationMultiAgentChat(ServiceTestCase):
             await room.activate_scheduling()
             await self.wait_until(
                 lambda: room.state == RoomState.IDLE,
-                timeout=3.0,
+                # 上限 10s：本文件是 forked 用例，全量长跑后单轮收敛明显变慢；
+                # 这是等待上限而非期望耗时，真正卡死仍会失败。
+                timeout=10.0,
                 message="房间未在限时内进入 IDLE 状态",
             )
             # 房间 IDLE ≠ agent 收尾：consumer 协程可能仍在跑最后一个 turn

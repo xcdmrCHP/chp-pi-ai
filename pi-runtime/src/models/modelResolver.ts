@@ -6,7 +6,10 @@
  * 完整跑通，验证的是集成契约而不是模型质量。
  */
 
-import { createModels, type JsonObject, type Model, type MutableModels } from "@earendil-works/pi-ai";
+import { readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { createModels, createProvider, type JsonObject, type Model, type MutableModels } from "@earendil-works/pi-ai";
+import { openAICompletionsApi } from "@earendil-works/pi-ai/api/openai-completions.lazy";
 import { fauxProvider, fauxAssistantMessage, fauxToolCall, type FauxProviderHandle } from "@earendil-works/pi-ai/providers/faux";
 import type { RuntimeConfig } from "../security/runtimePolicy.js";
 
@@ -20,13 +23,138 @@ export interface ResolvedModel {
 /**
  * real 模式下的 Provider 名称到工厂模块的映射。
  *
- * 只列出本原型验证过的两种协议入口；接入更多 Provider 时在这里扩展，
- * 不要在 run 执行路径里散落 if/else。
+ * 只列出内置支持的两种协议入口；自定义 OpenAI 兼容端点走 `model_ref` 路径，
+ * 接入更多 Provider 时在这里扩展，不要在 run 执行路径里散落 if/else。
  */
 const PROVIDER_MODULES: Record<string, string> = {
   anthropic: "@earendil-works/pi-ai/providers/anthropic",
   openai: "@earendil-works/pi-ai/providers/openai",
 };
+
+/** Pi models.json 中单个模型的字段（只取本运行时需要的部分）。 */
+interface PiModelEntry {
+  readonly id: string;
+  readonly name?: string;
+  readonly reasoning?: boolean;
+  readonly input?: readonly string[];
+  readonly contextWindow?: number;
+  readonly maxTokens?: number;
+  readonly cost?: Record<string, number>;
+}
+
+interface PiProviderEntry {
+  readonly baseUrl?: string;
+  readonly api?: string;
+  readonly apiKey?: string;
+  readonly models?: readonly PiModelEntry[];
+}
+
+interface PiModelsFile {
+  readonly providers?: Record<string, PiProviderEntry>;
+}
+
+/** 从 models.json 读出的 Provider 配置；`apiKey` 只在本进程内存里。 */
+interface CustomProviderConfig {
+  readonly providerId: string;
+  readonly baseUrl: string;
+  readonly apiKey: string;
+  readonly api: string;
+  readonly entry: PiModelEntry;
+}
+
+function expandHome(path: string): string {
+  return path.startsWith("~/") ? `${homedir()}${path.slice(1)}` : path;
+}
+
+/**
+ * 解析 Pi 的 models.json，取出 `provider/model` 对应的配置。
+ *
+ * 复用 Pi 自己的模型清单格式而不是另立一套：用户已有的模型配置可以直接用，
+ * 不用把 baseUrl 与密钥再抄一份到本项目的 setting.json。
+ */
+function loadCustomProvider(config: RuntimeConfig): CustomProviderConfig | undefined {
+  const ref = config.modelRef.trim();
+  if (!ref) {
+    return undefined;
+  }
+  const [providerId, modelId] = ref.split("/");
+  if (!providerId || !modelId) {
+    throw new Error(`model_ref 格式应为 provider/model，当前为 ${ref}`);
+  }
+  const filePath = expandHome(config.modelsFile || "~/.pi/agent/models.json");
+  let parsed: PiModelsFile;
+  try {
+    parsed = JSON.parse(readFileSync(filePath, "utf-8")) as PiModelsFile;
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    throw new Error(`读取模型清单失败: ${filePath} (${reason})`);
+  }
+  const provider = parsed.providers?.[providerId];
+  if (!provider) {
+    throw new Error(`模型清单中不存在 provider: ${providerId} (${filePath})`);
+  }
+  const entry = provider.models?.find((item) => item.id === modelId);
+  if (!entry) {
+    throw new Error(`provider ${providerId} 中不存在模型: ${modelId}`);
+  }
+  const baseUrl = provider.baseUrl ?? config.baseUrl;
+  const apiKey = provider.apiKey ?? config.apiKey;
+  if (!baseUrl || !apiKey) {
+    throw new Error(`provider ${providerId} 缺少 baseUrl 或 apiKey，无法发起真实请求`);
+  }
+  return {
+    providerId,
+    baseUrl,
+    apiKey,
+    api: provider.api ?? config.api,
+    entry,
+  };
+}
+
+/**
+ * 用自定义 OpenAI 兼容端点装配 Provider。
+ *
+ * 直接把 apiKey 写进 `resolve()` 的返回值，而不是依赖环境变量：
+ * 多个 Provider 共用进程时，环境变量方式会互相覆盖。
+ */
+function buildCustomProvider(custom: CustomProviderConfig): { provider: ReturnType<typeof createProvider>; modelId: string } {
+  if (custom.api !== "openai-completions") {
+    throw new Error(`暂只支持 openai-completions 协议，当前为 ${custom.api}`);
+  }
+  const entry = custom.entry;
+  const provider = createProvider({
+    id: custom.providerId,
+    name: custom.providerId,
+    baseUrl: custom.baseUrl,
+    auth: {
+      apiKey: {
+        name: `${custom.providerId} API key`,
+        resolve: async () => ({ auth: { apiKey: custom.apiKey } }),
+      },
+    },
+    models: [
+      {
+        id: entry.id,
+        name: entry.name ?? entry.id,
+        api: "openai-completions",
+        provider: custom.providerId,
+        baseUrl: custom.baseUrl,
+        reasoning: entry.reasoning ?? false,
+        input: ["text"],
+        contextWindow: entry.contextWindow ?? 128_000,
+        maxTokens: entry.maxTokens ?? 8_192,
+        cost: {
+          input: entry.cost?.input ?? 0,
+          output: entry.cost?.output ?? 0,
+          cacheRead: entry.cost?.cacheRead ?? 0,
+          cacheWrite: entry.cost?.cacheWrite ?? 0,
+        },
+      },
+    ],
+    api: { "openai-completions": openAICompletionsApi() },
+  });
+  return { provider, modelId: entry.id };
+}
 
 export async function resolveModel(config: RuntimeConfig): Promise<ResolvedModel> {
   const models = createModels();
@@ -35,6 +163,18 @@ export async function resolveModel(config: RuntimeConfig): Promise<ResolvedModel
     const faux = fauxProvider();
     models.setProvider(faux.provider);
     return { models, model: faux.getModel(), faux };
+  }
+
+  // 自定义端点优先：给出 model_ref 就按 models.json 装配，不再查内置 provider。
+  const custom = loadCustomProvider(config);
+  if (custom) {
+    const built = buildCustomProvider(custom);
+    models.setProvider(built.provider);
+    const model = models.getModel(built.provider.id, built.modelId);
+    if (!model) {
+      throw new Error(`自定义 provider 装配失败: ${built.provider.id}/${built.modelId}`);
+    }
+    return { models, model };
   }
 
   const moduleName = PROVIDER_MODULES[config.provider];
@@ -58,7 +198,7 @@ export async function resolveModel(config: RuntimeConfig): Promise<ResolvedModel
 /**
  * 为一轮运行装配脚本化回复（仅 fake 模式使用）。
  *
- * 剧本刻意包含一次工具调用，因为本原型要验证的正是"Pi 调工具 → Python 校验执行"这条链路；
+ * 剧本刻意包含一次工具调用：要验证的正是"Pi 调工具 → Python 校验执行"这条链路，
  * 只发纯文本无法暴露桥接问题。
  */
 export function scriptFauxTools(faux: FauxProviderHandle, script: {

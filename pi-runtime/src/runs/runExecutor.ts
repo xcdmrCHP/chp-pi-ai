@@ -1,15 +1,15 @@
 /**
  * 运行执行器：一个 run 对应一次 Agent 执行。
  *
- * 本原型要回答的核心问题之一：**Pi 是不是 host-managed 循环**。
- * 结论写进代码：是。Agent 内部自己跑完 turn 与工具循环，Runtime 只负责
- * 起停、事件适配、steer/abort 转发与结算，不自己驱动"下一步该谁说话"。
+ * 所有权约定：**Pi 自己跑完 turn 与工具循环**（因此 Python 侧
+ * `host_managed_turn_loop=False`）。Runtime 只负责起停、事件适配、
+ * steer/abort 转发与结算，不自己驱动"下一步该谁说话"。
  */
 
 import { Agent } from "@earendil-works/pi-agent-core";
 import type { JsonObject } from "@earendil-works/pi-ai";
 import { scriptFauxTools, type ResolvedModel } from "../models/modelResolver.js";
-import { buildToolBridge } from "../tools/togoBridge.js";
+import { buildToolBridge, fetchToolSchemas, type ToolSchema } from "../tools/togoBridge.js";
 import { EventAdapter, type RunEvent } from "./eventAdapter.js";
 
 /** run 生命周期状态，与 step2_technical.md 的状态机对齐。 */
@@ -32,6 +32,8 @@ export interface StartRunInput {
   readonly backendBaseUrl: string;
   readonly internalToken: string;
   readonly cwd: string;
+  /** Python 下发的工具定义；为空时该 run 没有任何工具可用。 */
+  readonly toolSchemas?: readonly ToolSchema[];
   /** fake 模式下使用的脚本化工具调用；real 模式下忽略。 */
   readonly fakeScript?: {
     readonly text: string;
@@ -48,6 +50,10 @@ export interface RunState {
   error?: string;
   /** finish_action 是否已在 Python 侧被接受。结算要业务信号 + 结束信号双重确认。 */
   businessCompleted: boolean;
+  /** 执行中的 Agent 引用；abort/steer 需要它才能作用到真正的循环上。 */
+  agent?: Agent;
+  /** 已处理的 steer 幂等键，避免同一条插入消息重复入队。 */
+  readonly steerKeys: Set<string>;
 }
 
 export class RunRegistry {
@@ -65,9 +71,15 @@ export class RunRegistry {
       events: adapter,
       startedAt: new Date().toISOString(),
       businessCompleted: false,
+      steerKeys: new Set<string>(),
     };
     this.runs.set(runId, state);
     return state;
+  }
+
+  /** 移除一次运行记录；用于"启动前就失败"的回滚，避免同 run_id 重试命中空记录。 */
+  remove(runId: string): void {
+    this.runs.delete(runId);
   }
 
   size(): number {
@@ -84,12 +96,20 @@ export async function executeRun(
   const { events } = state;
   state.status = "CLAIMED";
 
-  const tools = buildToolBridge({
+  // 哪些工具成功即代表"本轮结束"由 Python 的 schema 声明，不在运行时写死工具名。
+  const finishToolNames = new Set(
+    (input.toolSchemas ?? [])
+      .filter((schema) => schema.marks_turn_finish === true)
+      .map((schema) => schema.function.name),
+  );
+
+  const bridgeOptions = {
     backendBaseUrl: input.backendBaseUrl,
     runId: input.runId,
     leaseEpoch: input.leaseEpoch,
     internalToken: input.internalToken,
-  });
+  };
+  const tools = buildToolBridge(bridgeOptions, input.toolSchemas ?? []);
 
   // fake 模式下必须有剧本；缺剧本说明调用方配置错了，直接失败而不是让模型空转。
   if (resolved.faux) {
@@ -110,13 +130,15 @@ export async function executeRun(
   agent.subscribe((piEvent) => {
     const adapted = events.adapt(piEvent);
     if (adapted && adapted.eventType === "run.tool_end") {
-      // finish_action 被 Python 接受即视为业务完成；仅凭 agent_end 不算数。
-      const status = (adapted.payload as { isError?: boolean }).isError;
-      if (!status) {
+      // 只有"结束类工具"成功才算业务完成。其它工具成功不代表本轮可以结束
+      // （例如 send_chat_msg 只发了一条消息），凭它结算会把"没说完"判成成功。
+      const payload = adapted.payload as { toolName?: string; isError?: boolean };
+      if (payload.toolName && finishToolNames.has(payload.toolName) && !payload.isError) {
         state.businessCompleted = true;
       }
     }
   }) as unknown as void;
+  state.agent = agent;
 
   state.status = "RUNNING";
   try {
@@ -131,6 +153,8 @@ export async function executeRun(
     events.append("run.failed", { error: state.error });
   } finally {
     state.finishedAt = new Date().toISOString();
+    // 结算后不再允许 steer/abort 作用到已结束的循环。
+    state.agent = undefined;
   }
   return state;
 }

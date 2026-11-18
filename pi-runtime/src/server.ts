@@ -11,6 +11,7 @@ import { resolveModel, type ResolvedModel } from "./models/modelResolver.js";
 import { SessionRegistry } from "./sessions/sessionRegistry.js";
 import { EventAdapter } from "./runs/eventAdapter.js";
 import { RunRegistry, executeRun, type StartRunInput } from "./runs/runExecutor.js";
+import { fetchToolSchemas } from "./tools/togoBridge.js";
 
 const MAX_BODY_BYTES = 4 * 1024 * 1024;
 
@@ -84,21 +85,43 @@ async function handleStartRun(
   const state = ctx.runs.create(runId, adapter);
   adapter.append("run.queued", { sessionRef });
 
+  const backendBaseUrl = String(body.backend_base_url ?? "");
   const input: StartRunInput = {
     runId,
     sessionRef,
     prompt: String(body.prompt ?? ""),
     systemPrompt: String(body.system_prompt ?? "你是一个多 Agent 团队中的成员。"),
     leaseEpoch: Number(body.lease_epoch ?? 0),
-    backendBaseUrl: String(body.backend_base_url ?? ""),
+    backendBaseUrl,
     internalToken: ctx.config.token,
     cwd: session.cwd,
     fakeScript: body.fake_script as StartRunInput["fakeScript"],
   };
 
+  // 工具清单先向 Python 要：拿不到就不启动，避免跑一轮"无工具可用"的空转。
+  let toolSchemas;
+  if (backendBaseUrl) {
+    try {
+      toolSchemas = await fetchToolSchemas({
+        backendBaseUrl,
+        runId,
+        leaseEpoch: input.leaseEpoch,
+        internalToken: ctx.config.token,
+      });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      // 已经创建了 state，需要清掉，否则同 run_id 重试会命中这条空记录。
+      ctx.runs.remove(runId);
+      sendJson(res, 502, { status: "rejected", message });
+      return;
+    }
+  }
+
+  const withTools: StartRunInput = { ...input, toolSchemas };
+
   sendJson(res, 202, { status: "accepted", run_id: runId });
   // 不 await：run 在后台跑，状态与事件通过查询接口拿。
-  void executeRun(state, input, ctx.resolved);
+  void executeRun(state, withTools, ctx.resolved);
 }
 
 async function handleRequest(
@@ -113,8 +136,9 @@ async function handleRequest(
     sendJson(res, 200, {
       status: "ok",
       model_mode: ctx.config.modelMode,
-      provider: ctx.config.provider,
-      model: ctx.config.model || undefined,
+      // 报告实际生效的 provider/model：配置了 model_ref 时 config.provider 并不是真实来源。
+      provider: ctx.resolved.model.provider,
+      model: ctx.resolved.model.id,
       sessions: ctx.sessions.size(),
       runs: ctx.runs.size(),
     });
@@ -178,20 +202,40 @@ async function handleRequest(
 
     if (action === "/abort" && req.method === "POST") {
       const body = await readJsonBody(req);
-      // 原型阶段只标记状态；真正的取消要接 Pi 的 abort 语义，见 step3_tasks.md PR-007。
-      state.status = "CANCELLED";
-      state.events.append("run.abort", { reason: String(body.reason ?? "") });
-      sendJson(res, 200, { status: "accepted", run_id: runId });
+      const reason = String(body.reason ?? "");
+      const agent = state.agent;
+      if (agent) {
+        // 真正作用到 Pi 的循环上：只改状态会让模型继续跑完并继续产生副作用。
+        agent.abort();
+        sendJson(res, 202, { status: "cancellation_accepted", run_id: runId });
+      } else {
+        // 已结算或尚未开始：没有可中止的循环，如实回执而不是假装正在取消。
+        sendJson(res, 200, { status: "settled", run_id: runId, run_status: state.status });
+      }
+      state.events.append("run.abort_requested", { reason });
       return;
     }
 
     if (action === "/steer" && req.method === "POST") {
       const body = await readJsonBody(req);
-      // steer 的幂等键由 Python 生成；原型先原样回执，验证协议形状。
-      const event = state.events.append("run.steer", {
-        message: String(body.message ?? ""),
-        idempotency_key: String(body.idempotency_key ?? ""),
-      });
+      const message = String(body.message ?? "");
+      const idempotencyKey = String(body.idempotency_key ?? "");
+      // 幂等：同一条插入消息重复投递只入队一次，避免重复打断同一轮。
+      if (idempotencyKey && state.steerKeys.has(idempotencyKey)) {
+        sendJson(res, 200, { status: "duplicate", run_id: runId });
+        return;
+      }
+      const agent = state.agent;
+      if (!agent) {
+        sendJson(res, 200, { status: "rejected", message: "运行不在执行中", run_id: runId });
+        return;
+      }
+      // Pi 的 UserMessage 要求 timestamp，缺了类型不通过（SDK 用它排序多轮消息）。
+      agent.steer({ role: "user", content: message, timestamp: Date.now() });
+      if (idempotencyKey) {
+        state.steerKeys.add(idempotencyKey);
+      }
+      const event = state.events.append("run.steer", { message, idempotency_key: idempotencyKey });
       sendJson(res, 200, { status: "queued", seq: event.seq });
       return;
     }

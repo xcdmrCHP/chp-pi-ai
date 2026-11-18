@@ -73,8 +73,17 @@ class Agent:
 
     @property
     def host_managed_turn_loop(self) -> bool:
-        """是否使用 host-managed turn loop（支持运行中即时消息插入）。"""
+        """是否使用 host-managed turn loop（循环由 Python 侧驱动）。"""
         return self.driver.host_managed_turn_loop
+
+    @property
+    def supports_steer(self) -> bool:
+        """是否支持运行中即时消息插入。
+
+        与 `host_managed_turn_loop` 分开：循环可能在外部进程（Pi），但仍支持注入。
+        接口层的「加急」判定必须用这个属性，否则 Pi Agent 会被误判为不支持。
+        """
+        return self.driver.supports_steer
 
     async def startup(self) -> None:
         await self.driver.startup()

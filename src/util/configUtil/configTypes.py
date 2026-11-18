@@ -1,5 +1,5 @@
 import os
-from typing import Any, List, Optional
+from typing import Any, List, Literal, Optional
 
 import appPaths
 from constants import DriverType, LlmProtocol, LlmProviderType, ModelInput, ThirdPartyServiceName
@@ -195,6 +195,39 @@ class DefaultModelSlots(BaseModel):
     advanced: str = ""
 
 
+class PiRuntimeConfig(BaseModel):
+    """Pi Runtime（Node 进程）的启用开关与模型选择。
+
+    默认关闭：开启前需要 pi-runtime 已构建（源码模式）或随包分发（打包模式）。
+    模型模式默认 fake，避免未配置凭据时把"启动成功"误认为"已能真实调用模型"。
+    """
+    model_config = ConfigDict(extra="ignore")
+
+    enabled: bool = False
+    model_mode: Literal["fake", "real"] = "fake"
+    provider: str = "anthropic"
+    model: str = ""
+    # 形如 "ae-commandcode/deepseek-v4.1-flash"：给出时从 models_file 解析 Provider 与模型，
+    # 密钥保存在 models_file 里，不用复制进 setting.json。
+    model_ref: str = ""
+    # Pi 的模型清单路径；为空表示用 ~/.pi/agent/models.json。
+    models_file: str = ""
+    # 直连配置：不使用 model_ref 时可用，适合临时验证。
+    base_url: str = ""
+    api_key: str = ""
+    api: str = "openai-completions"
+
+    def model_post_init(self, __context: Any) -> None:
+        # real 模式必须能定位到具体模型：model_ref 与 model 至少给一个，
+        # 否则运行记录与实际使用的模型会不一致（"默认模型"是最难排查的一类失真）。
+        if self.model_mode != "real":
+            return
+        if not self.model_ref.strip() and not self.model.strip():
+            raise ValueError(
+                "pi_runtime.model_mode=real 时必须指定 pi_runtime.model_ref（provider/model）或 pi_runtime.model"
+            )
+
+
 class DemoModeConfig(BaseModel):
     enabled: bool = False
     freeze_data: bool = True
@@ -259,6 +292,8 @@ class SettingConfig(BaseModel):
     default_models: DefaultModelSlots = Field(default_factory=DefaultModelSlots)
     context_config: LlmContextConfig = Field(default_factory=LlmContextConfig)
     default_room_max_rounds: int = 100
+    # Pi Runtime 开关与模型；默认关闭，开启前需确认运行时产物可用。
+    pi_runtime: PiRuntimeConfig = Field(default_factory=PiRuntimeConfig)
     db_path: str = Field(default_factory=_default_db_path)
     workspace_root: str | None = Field(default_factory=_default_workspace_root)
     bind_host: str = "0.0.0.0"  # HTTP 服务绑定地址

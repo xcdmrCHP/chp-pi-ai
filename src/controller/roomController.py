@@ -236,7 +236,7 @@ class RoomMessagesHandler(BaseHandler):
                 if a.gt_agent.id != room.OPERATOR_MEMBER_ID
             ]
             assertUtil.assertTrue(
-                len(ai_agents) > 0 and ai_agents[0].host_managed_turn_loop,
+                len(ai_agents) > 0 and ai_agents[0].supports_steer,
                 error_message="insert_immediately is not supported for this agent's driver",
                 error_code="immediate_insert_driver_not_supported",
             )

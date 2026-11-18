@@ -594,7 +594,7 @@
         }
       },
       "driver": {
-        "description": "驱动类型，可选 native、claude_sdk、tsp，默认 tsp。",
+        "description": "驱动类型，可选 native、claude_sdk、tsp、pi，默认 tsp。pi 需要系统已启用 Pi Runtime。",
         "schema": {
           "type": "string"
         }

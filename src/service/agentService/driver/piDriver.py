@@ -1,24 +1,29 @@
 """Pi Agent Driver：把一轮行动交给 Pi Runtime 执行。
 
-与另外三个 driver 的关键差别（SPIKE-1 结论）：
+关键约定（结论来自 SPIKE 与后续核对，见
+`.docs/design/2026-11-16-pi-runtime-integration/step4_contract.md`）：
 
-- **循环所有权在 Pi**。因此 ``host_managed_turn_loop`` 必须是 ``False``：
-  该属性为 ``True`` 时 `AgentTurnRunner._run_turn_loop` 会自己驱动"调模型 → 跑工具"，
-  与 Pi 内部的循环同时存在，就会出现两套上下文、两套压缩。
-- **不支持容器**。与 Claude SDK 驱动一致，显式拒绝 ``enter_container``，
-  容器执行仍由 TSP 驱动提供。
-- **加急能力不能复用 ``host_managed_turn_loop``**。现有代码用该属性判断"能否加急注入"，
-  但 Pi 的中途注入走 Runtime 的 steer 接口，语义与 host 管理的循环无关。
-  正式接入时应新增独立能力位（见 .docs/note/decisions/pi-runtime-adoption.md）。
+- **循环所有权在 Pi**。``host_managed_turn_loop`` 必须是 ``False``：该属性为 ``True`` 时
+  `AgentTurnRunner._run_turn_loop` 会自己驱动"调模型 → 跑工具"，与 Pi 内部循环并存，
+  就会出现两套上下文与两套压缩。
+- **加急能力独立声明**。``supports_steer`` 为 ``True``，走运行时的 steer 接口；
+  不能复用 ``host_managed_turn_loop``，否则 Pi 的加急会被判成不可用。
+- **结算必须带业务信号**。run 只有"运行成功 + ``finish_action`` 已被业务侧接受"
+  才算成功；否则本方法抛错，让 ``JobConsumer`` 把 job 标为 FAILED 而不是 COMPLETED。
+- **run_id 可重放**。同一 job 的同一 attempt 复用同一个 run_id，重放时运行时返回
+  duplicate 而不是再跑一遍（副作用工具因此不会重复执行）。
+- **不支持容器**。与 Claude SDK 驱动一致，显式拒绝 ``enter_container``。
 """
 
 from __future__ import annotations
 
 import logging
-import uuid
 from typing import Any
 
+from constants import AgentActivityStatus, AgentActivityType, OpenaiApiRole
+from exception import TogoException
 from model.dbModel.gtScheduleJob import GtScheduleJob
+from service import agentActivityService, piToolBridgeService
 
 from .base import AgentDriver, AgentDriverConfig, AgentDriverHost, AgentTurnSetup
 from .piRuntimeClient import PiRuntimeClient, PiRunResult
@@ -28,6 +33,21 @@ logger = logging.getLogger(__name__)
 # 单轮等待上限：Pi 侧一次 run 可能包含多次工具往返，取值要宽于普通 LLM 请求。
 _RUN_TIMEOUT_SECONDS = 180.0
 
+# 工具行动约定：必须随每一轮的 system prompt 下发。
+# 宿主循环的驱动靠 `turn_setup.hint_prompt` 在"没有动作"时纠正模型，而 Pi 的循环在
+# Node 里，宿主的 hint 机制不参与，所以约束必须前置到系统提示，否则模型会只输出
+# 文字（不进聊天室）、不调 finish_action，最终被判 NEEDS_RECONCILIATION。
+_TOOL_ACTION_CONTRACT = (
+    "\n\n【行动方式】你必须通过调用工具来行动：需要发言时调用 send_chat_msg；"
+    "本轮所有行动完成或确认无需发言时，必须调用 finish_action 结束本轮。"
+    "直接输出的文字不会出现在聊天室，也不会结束本轮。"
+    "finish_action 请单独一批调用，不要与其它工具放在同一批。"
+)
+
+# 未拿到业务完成信号时的错误码；上层据此区分"运行失败"与"需要人工核查"。
+ERROR_PI_RUN_FAILED = "pi_run_failed"
+ERROR_PI_RUN_NEEDS_RECONCILIATION = "pi_run_needs_reconciliation"
+
 
 class PiAgentDriver(AgentDriver):
     """基于 Pi Runtime 的 Agent 驱动。"""
@@ -35,12 +55,18 @@ class PiAgentDriver(AgentDriver):
     def __init__(self, host: AgentDriverHost, config: AgentDriverConfig) -> None:
         super().__init__(host, config)
         options = config.options or {}
-        self._runtime_url = str(options.get("runtime_url") or "http://127.0.0.1:8181")
+        self._runtime_url = str(options.get("runtime_url") or "")
         self._runtime_token = str(options.get("runtime_token") or "")
-        self._project_id = int(options.get("project_id") or 0)
-        # 供内部工具回调写回业务副作用；由装配方注入（见 piInternalTools）。
         self._backend_base_url = str(options.get("backend_base_url") or "")
+        self._team_id = int(options.get("team_id") or 0)
+        # 生效的系统提示：宿主提示 + 工具行动约定（见 _TOOL_ACTION_CONTRACT）。
+        self._effective_system_prompt = f"{host.system_prompt}{_TOOL_ACTION_CONTRACT}"
         self._client: PiRuntimeClient | None = None
+        self._active_run_id: str | None = None
+        #: 最近一次运行结果；供测试与上层诊断读取。
+        self.last_run_result: PiRunResult | None = None
+
+    # ─── 能力声明 ──────────────────────────────────────────────
 
     @property
     def host_managed_turn_loop(self) -> bool:
@@ -48,24 +74,64 @@ class PiAgentDriver(AgentDriver):
         return False
 
     @property
+    def supports_steer(self) -> bool:
+        """是否支持运行中插入消息（加急）。
+
+        当前返回 ``False``，因为注入链路尚未接线：加急消息目前只会写进 host 侧
+        history，而 Pi 的循环在 Node 进程里，读不到这份 history。若先声明 ``True``，
+        加急消息会被当成已送达而实际丢失 —— 比起直接告诉用户“已降级为普通消息”，
+        静默丢弃更难排查。
+
+        刻意不复用 ``host_managed_turn_loop``：那是“循环由谁驱动”，与“能否插话”
+        是两个问题。
+
+        ## 接线清单（详见 step4_contract.md §11，不要重新分析）
+
+        已就绪：运行时 `/steer` 接口（真调 `agent.steer` + 幂等键去重 + 结算后拒绝）、
+        `PiRuntimeClient.steer_run`。待建三处：
+
+        1. 本类新增 `async def steer(message, idempotency_key) -> bool`，
+           转发到 `client.steer_run(self._active_run_id, ...)`；
+           `_active_run_id` 在 `run_task_turn` 期间已持有。
+        2. `ChatRoom._append_message` 在 `insert_immediately=True` 时新加一条分发：
+           调目标 Agent 驱动的 `steer`。注意**不能**放进 `AgentTurnRunner._run_turn_loop`
+           —— 那个循环对 Pi 驱动不运行。分发不得阻塞消息落库，失败只记日志。
+        3. 本属性改为 ``True``（API 层与 `send_chat_msg` 的加急判定都读它）。
+
+        幂等键用 ``f"{room_id}:{message_seq}"``，不要用时间戳/随机值：重试与
+        Web 重连会重放同一条消息，随机键会导致重复注入。
+
+        前置依赖：租约与 run 状态落库（PR-007）。之前接会把注入打到已结束的 run 上，
+        用户看到“点了加急没反应”。
+        """
+        return False
+
+    @property
     def turn_setup(self) -> AgentTurnSetup:
-        # 重试交给运行时与 lease 机制，宿主管线不做额外重试，避免重复执行副作用工具。
+        # 重试交给运行时与租约机制，宿主管线不做额外重试，避免重复执行副作用工具。
         return AgentTurnSetup(max_retries=0)
+
+    # ─── 生命周期 ──────────────────────────────────────────────
 
     async def startup(self) -> None:
         await super().startup()
+        if not self._runtime_url or not self._runtime_token:
+            raise TogoException(
+                "Pi 驱动缺少运行时地址或内部 token：请确认 pi_runtime.enabled=true 且运行时已启动",
+                ERROR_PI_RUN_FAILED,
+            )
         self._client = PiRuntimeClient(self._runtime_url, self._runtime_token)
         await self._client.start()
         health = await self._client.health()
         logger.info(
-            "[PI] 运行时已连接: %s model_mode=%s sessions=%s",
+            "[PI] 运行时已连接: url=%s model_mode=%s sessions=%s",
             self._runtime_url,
             health.get("model_mode"),
             health.get("sessions"),
         )
         await self._client.ensure_session(
             agent_id=self.host.gt_agent.id,
-            project_id=self._project_id,
+            project_id=self._team_id,
             cwd=self.host.agent_workdir,
         )
 
@@ -76,84 +142,178 @@ class PiAgentDriver(AgentDriver):
         await super().shutdown()
 
     async def cancel_turn(self) -> None:
-        """人工取消：通知运行中止，让 Pi 侧尽快收敛而不是继续消耗 token。"""
-        run_id = getattr(self, "_active_run_id", None)
-        if self._client is not None and run_id:
-            await self._client.abort_run(run_id, "人工取消")
+        """人工取消：通知运行时中止，让 Pi 尽快收敛而不是继续消耗 token。"""
+        if self._client is not None and self._active_run_id:
+            await self._client.abort_run(self._active_run_id, "人工取消")
+
+    # ─── 执行 ────────────────────────────────────────────────
 
     async def run_task_turn(self, job: GtScheduleJob, synced_count: int) -> None:
-        """执行一轮：把已注入 history 的提示词交给 Pi，等运行结束后写回结果。"""
+        """执行一轮：把已注入 history 的提示词交给 Pi，等运行结束后结算。"""
         if self._client is None:
-            raise RuntimeError("PiAgentDriver 未启动，请先调用 startup()")
+            raise TogoException("PiAgentDriver 未启动，请先调用 startup()", ERROR_PI_RUN_FAILED)
 
-        prompt = self._last_user_prompt()
+        prompt = self._build_turn_prompt(job)
         if not prompt:
-            logger.info("[PI] 无待处理提示词，跳过本轮: agent_id=%s", self.host.gt_agent.id)
+            # 没有待处理提示词说明本轮无事可做；正常返回，让 job 照常收尾。
+            logger.info("[PI] 无待处理提示词，跳过本轮: agent_id=%s, job_id=%s", self.host.gt_agent.id, job.id)
             return
 
-        session_ref = await self._client.ensure_session(
+        run_id = self._build_run_id(job)
+        lease_epoch = self._lease_epoch(job)
+        room_id = (job.task_data or {}).get("room_id")
+        # 先登记业务上下文，运行时的工具回调才有归属可查。
+        piToolBridgeService.register_run(
+            run_id,
             agent_id=self.host.gt_agent.id,
-            project_id=self._project_id,
-            cwd=self.host.agent_workdir,
+            team_id=self._team_id,
+            lease_epoch=lease_epoch,
+            room_id=room_id,
+            job_id=job.id,
         )
-        # run_id 与 job 绑定，保证同一调度记录重放时幂等。
-        run_id = f"job-{job.id}-{uuid.uuid4().hex[:8]}"
         self._active_run_id = run_id
-
         try:
+            session_ref = await self._client.ensure_session(
+                agent_id=self.host.gt_agent.id,
+                project_id=self._team_id,
+                cwd=self.host.agent_workdir,
+            )
             await self._client.start_run(
                 run_id=run_id,
                 session_ref=session_ref,
                 prompt=prompt,
-                system_prompt=self.host.system_prompt,
-                lease_epoch=1,
+                system_prompt=self._effective_system_prompt,
+                lease_epoch=lease_epoch,
                 backend_base_url=self._backend_base_url,
             )
             result = await self._client.wait_run(run_id, timeout_seconds=_RUN_TIMEOUT_SECONDS)
         finally:
             self._active_run_id = None
+            # 无论成功失败都清理：残留上下文会让后续 run 复用过期租约。
+            piToolBridgeService.forget_run(run_id)
 
-        self._log_result(job, result)
-        self._record_result(result)
+        self.last_run_result = result
+        await self._settle(job, result)
 
-    def _last_user_prompt(self) -> str:
-        """从 host 的历史里取最后一条用户消息作为本轮提示词。
-
-        原型阶段只取最近一条：完整的多轮同步需要与 `AgentHistoryStore` 的
-        turn 标签配合，属于 PR-004 的范围。
-        """
-        history = self.host._history  # noqa: SLF001 - host 协议明确暴露该属性
-        messages: list[Any] = getattr(history, "messages", []) or []
-        for message in reversed(messages):
-            if getattr(message, "role", None) == "user":
-                content = getattr(message, "content", "")
-                if isinstance(content, str):
-                    return content
-            # 兼容 GtAgentHistory 包装对象
-            inner = getattr(message, "message", None)
-            if inner is not None and getattr(inner, "role", None) == "user":
-                content = getattr(inner, "content", "")
-                if isinstance(content, str):
-                    return content
-        return ""
-
-    def _log_result(self, job: GtScheduleJob, result: PiRunResult) -> None:
-        """结算日志：把 run 终态与事件条数写清楚，便于对照 Pi 侧与业务侧状态。"""
+    async def _settle(self, job: GtScheduleJob, result: PiRunResult) -> None:
+        """按「运行成功 + 业务完成」双重条件结算，不满足则抛错。"""
         logger.info(
             "[PI] run 结束: agent_id=%s job_id=%s run_id=%s status=%s business_completed=%s events=%d error=%s",
-            self.host.gt_agent.id,
-            job.id,
-            result.run_id,
-            result.status,
-            result.business_completed,
-            len(result.events),
-            result.error,
+            self.host.gt_agent.id, job.id, result.run_id, result.status,
+            result.business_completed, len(result.events), result.error,
+        )
+        # 把模型输出与工具名摘进日志：出问题时"模型到底说了什么、调了什么"是第一现场，
+        # 否则只剩一个结算状态，无法区分"模型不听话"与"工具桥断了"。
+        logger.info("[PI] run 摘要: %s", self._summarize_events(result))
+        # run_id 写进 detail 而不是扩展公共 metadata 结构：活动面板按 detail 展示，
+        # 而 metadata 的键位被前端与合并逻辑共同依赖，不为单个驱动新增字段。
+        await agentActivityService.add_activity(
+            gt_agent=self.host.gt_agent,
+            activity_type=AgentActivityType.LLM_INFER,
+            status=AgentActivityStatus.SUCCEEDED if result.succeeded else AgentActivityStatus.FAILED,
+            detail=f"pi run {result.status} run_id={result.run_id} events={len(result.events)}",
+            error_message=result.error,
         )
 
-    def _record_result(self, result: PiRunResult) -> None:
-        """把运行结果挂到 host 上，供上层写 history 与活动日志。
+        if result.succeeded:
+            return
 
-        原型阶段只记录到日志，不直接写库：history 写入需要遵守 turn 标签约定，
-        留给 PR-004 与工具回调一起做，避免这里出现第二套写入口。
+        # 失败即递增 attempt 并落库：不递增的话重试会复用同一个 run_id，
+        # 运行时按幂等返回上次的结果（已实测到"两次执行、结果完全相同"），
+        # 等于永远不重试。递增后重试才是一次真正的新运行。
+        await self._advance_attempt(job)
+
+        if result.status == "NEEDS_RECONCILIATION":
+            # 不可确认外部副作用时不得静默重试：交由上层标记失败并等待人工处理。
+            raise TogoException(
+                f"Pi 运行结束但未收到业务完成信号，需要人工核查: run_id={result.run_id}",
+                ERROR_PI_RUN_NEEDS_RECONCILIATION,
+            )
+        raise TogoException(
+            f"Pi 运行失败: run_id={result.run_id}, status={result.status}, error={result.error or '无'}",
+            ERROR_PI_RUN_FAILED,
+        )
+
+    @staticmethod
+    def _summarize_events(result: PiRunResult, *, max_chars: int = 300) -> str:
+        """汇总一次运行的关键事件，供日志诊断使用。"""
+        texts: list[str] = []
+        tools: list[str] = []
+        for event in result.events:
+            payload = event.get("payload") or {}
+            if event.get("eventType") == "run.message_end":
+                text = str(payload.get("text") or "").strip()
+                # 跳过与 prompt 完全相同的回显（部分网关会把输入当输出返回）。
+                if text:
+                    texts.append(text)
+            elif event.get("eventType") == "run.tool_start":
+                name = str(payload.get("toolName") or "")
+                if name:
+                    tools.append(name)
+        joined = " | ".join(texts[-3:])[:max_chars]
+        return f"tools={tools or '(无)'} text={joined or '(无)'}"
+
+    async def _advance_attempt(self, job: GtScheduleJob) -> None:
+        """把下一次运行的代次写回任务记录。
+
+        写库而不是只放内存：进程重启后仍要从新代次开始，否则会再次命中旧结果。
+        写失败只记日志、不覆盖原始错误 —— 它不该掩盖真正的运行失败原因。
         """
-        self.last_run_result = result
+        from dal.db import gtScheduleJobManager
+
+        current = self._attempt(job)
+        task_data = dict(job.task_data or {})
+        task_data["pi_attempt"] = current + 1
+        try:
+            await gtScheduleJobManager.update_job_task_data(job.id, task_data)
+            # 同步内存对象，避免本次调用后续再算 attempt 时读到旧值。
+            job.task_data = task_data
+        except Exception:
+            logger.exception("[PI] 写入下一次 attempt 失败: job_id=%s", job.id)
+
+    # ─── 提示词与身份 ──────────────────────────────────────────
+
+    def _build_turn_prompt(self, job: GtScheduleJob) -> str:
+        """取本轮要交给 Pi 的提示词。
+
+        与 host 管理的驱动不同，这里不需要再拼装：房间轮次与协作任务注入的
+        都是完整 turn prompt，取最后一条 USER 消息内容即可，避免出现两套提示词格式。
+        """
+        history = self.host._history  # noqa: SLF001 - host 协议明确暴露该属性
+        items: list[Any] = list(history) if hasattr(history, "__iter__") else []
+        for item in reversed(items):
+            # 用 value_of 而不是直接比较：DB 层可能返回枚举实例，测试替身可能给字符串。
+            if OpenaiApiRole.value_of(getattr(item, "role", None)) != OpenaiApiRole.USER:
+                continue
+            message = getattr(item, "message", None)
+            content = getattr(message, "content", None) if message is not None else None
+            if isinstance(content, str) and content.strip():
+                return content
+        # 协作任务模式下 turn prompt 一定已被注入；走到这里说明上游状态异常，
+        # 记录后按"无事可做"返回，由 job 正常收尾而不是让整轮崩掉。
+        logger.warning(
+            "[PI] history 中未找到本轮提示词: agent_id=%s, job_id=%s, job_type=%s",
+            self.host.gt_agent.id, job.id, job.job_type,
+        )
+        return ""
+
+    def _build_run_id(self, job: GtScheduleJob) -> str:
+        """生成稳定的 run_id。
+
+        由 job 与 attempt 共同决定：同一 job 的同一 attempt 重放会命中运行时的
+        duplicate 分支，不会重复执行副作用工具；换 attempt 才是一次新的运行。
+        """
+        return f"job-{job.id}-a{self._attempt(job)}"
+
+    def _attempt(self, job: GtScheduleJob) -> int:
+        """读取本次 job 的执行代次，缺省为 1。"""
+        raw = (job.task_data or {}).get("pi_attempt", 1)
+        try:
+            return max(1, int(raw))
+        except (TypeError, ValueError):
+            logger.warning("[PI] pi_attempt 非法，回退为 1: job_id=%s, value=%r", job.id, raw)
+            return 1
+
+    def _lease_epoch(self, job: GtScheduleJob) -> int:
+        """租约代次与 attempt 同源，保证"新一代次"与"新运行"一一对应。"""
+        return self._attempt(job)

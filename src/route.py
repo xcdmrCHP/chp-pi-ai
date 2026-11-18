@@ -4,7 +4,7 @@ import os
 import tornado.web
 
 import appPaths
-from controller import roleTemplateController, agentController, roomController, wsController, teamController, deptController, configController, activityController, settingController, systemController, initController, superviseController, thirdPartyController, taskController
+from controller import roleTemplateController, agentController, roomController, wsController, teamController, deptController, configController, activityController, settingController, systemController, initController, superviseController, thirdPartyController, taskController, piInternalToolsController
 
 _FRONTEND_DIST = os.path.join(appPaths.ASSETS_DIR, "frontend")
 
@@ -108,6 +108,10 @@ application = tornado.web.Application([
 
     # WebSocket
     (r"/ws/events.json",                            wsController.EventsWsHandler),
+
+    # Pi Runtime 内部工具回调：只服务本机 Node 进程，token + 回环双重校验，浏览器不可用
+    (r"/internal/v1/tools/execute",                 piInternalToolsController.PiInternalToolsHandler),
+    (r"/internal/v1/tools/schema",                  piInternalToolsController.PiInternalToolSchemaHandler),
 
     # Team (配置管理)
     (r"/teams/list.json",                           teamController.TeamListHandler),

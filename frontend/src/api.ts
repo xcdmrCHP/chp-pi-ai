@@ -484,7 +484,7 @@ function normalizeActivityStatus(value?: unknown): AgentActivityStatus {
 
 function normalizeDriverTypeValue(value?: string | null): string {
   const normalized = String(value ?? '').trim().toLowerCase();
-  if (normalized === 'native' || normalized === 'claude_sdk' || normalized === 'tsp') {
+  if (normalized === 'native' || normalized === 'claude_sdk' || normalized === 'tsp' || normalized === 'pi') {
     return normalized;
   }
   return '';

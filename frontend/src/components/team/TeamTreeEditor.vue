@@ -149,7 +149,7 @@ function createDepartmentNameAllocator(initialDepartmentNames: string[] = []): (
 
 function parseDriverTypeValue(driver: string): string {
   const normalized = driver.trim().toUpperCase();
-  if (normalized === 'NATIVE' || normalized === 'CLAUDE_SDK' || normalized === 'TSP') {
+  if (normalized === 'NATIVE' || normalized === 'CLAUDE_SDK' || normalized === 'TSP' || normalized === 'PI') {
     return normalized;
   }
   return '';

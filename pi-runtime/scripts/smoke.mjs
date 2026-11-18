@@ -15,7 +15,7 @@ const RUNTIME_PORT = 8791;
 const BACKEND_PORT = 8792;
 const TOKEN = "smoke-internal-token";
 
-/** 假后端：记录工具调用，并回执 ok。 */
+/** 假后端：提供工具清单 + 记录工具调用并回执 ok。 */
 function startFakeBackend() {
   const calls = [];
   const server = createServer((req, res) => {
@@ -23,6 +23,35 @@ function startFakeBackend() {
     req.on("data", (c) => (body += c));
     req.on("end", () => {
       const payload = body ? JSON.parse(body) : {};
+
+      // 工具清单接口：运行时启动 run 前会先来取，缺了它 run 会被拒。
+      if (req.url === "/internal/v1/tools/schema") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({
+          status: "ok",
+          tools: [
+            {
+              type: "function",
+              function: {
+                name: "send_chat_msg",
+                description: "在当前聊天室发送一条消息",
+                parameters: { type: "object", properties: { room_name: { type: "string" }, msg: { type: "string" } }, required: ["room_name", "msg"] },
+              },
+            },
+            {
+              type: "function",
+              function: {
+                name: "finish_action",
+                description: "结束当前轮次的行动",
+                parameters: { type: "object", properties: { confirm_no_need_talk: { type: "boolean" } } },
+              },
+              marks_turn_finish: true,
+            },
+          ],
+        }));
+        return;
+      }
+
       calls.push(payload);
       const completed = payload.tool_name === "finish_action";
       res.writeHead(200, { "content-type": "application/json" });
@@ -100,8 +129,8 @@ async function main() {
       fake_script: {
         text: "已完成",
         tools: [
-          { name: "send_chat_msg", args: { msg: "前端脚手架已就绪" } },
-          { name: "finish_action", args: { reason: "轮次完成" } },
+          { name: "send_chat_msg", args: { room_name: "研发部", msg: "前端脚手架已就绪" } },
+          { name: "finish_action", args: { confirm_no_need_talk: false } },
         ],
       },
     };
@@ -132,8 +161,15 @@ async function main() {
     const tail = await (await fetch(`${base}/internal/v1/runs/${runId}/events?after_seq=${events.events.length - 1}`, { headers: auth })).json();
     check("游标只返回增量", tail.events.length === 1);
 
+    // 结算后的 steer/abort 必须如实拒绝：假称 queued 会让上层以为消息已进入执行。
     const steer = await (await fetch(`${base}/internal/v1/runs/${runId}/steer`, { method: "POST", headers: auth, body: JSON.stringify({ message: "补充说明", idempotency_key: "k1" }) })).json();
-    check("steer 回执 queued", steer.status === "queued");
+    check("结算后 steer 被拒", steer.status === "rejected", `实际=${steer.status}`);
+
+    const abort = await (await fetch(`${base}/internal/v1/runs/${runId}/abort`, { method: "POST", headers: auth, body: JSON.stringify({ reason: "smoke" }) })).json();
+    check("结算后 abort 回执 settled", abort.status === "settled", `实际=${abort.status}`);
+
+    const unknownRun = await fetch(`${base}/internal/v1/runs/no-such-run/steer`, { method: "POST", headers: auth, body: JSON.stringify({ message: "x", idempotency_key: "k2" }) });
+    check("未知 run 的 steer 返回 404", unknownRun.status === 404);
   } finally {
     runtime.stdin.end();
     await sleep(600);

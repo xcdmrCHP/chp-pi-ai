@@ -6,6 +6,7 @@ from constants import DriverType
 from .base import AgentDriverConfig
 from .nativeDriver import NativeAgentDriver
 from .claudeSdkDriver import ClaudeSdkAgentDriver
+from .piDriver import PiAgentDriver
 from .tspDriver import TspAgentDriver
 
 
@@ -21,7 +22,7 @@ def normalize_driver_config(role_template_cfg: Mapping[str, Any] | Any) -> Agent
 def build_agent_driver(
     host: Any,
     driver_config: AgentDriverConfig,
-) -> NativeAgentDriver | ClaudeSdkAgentDriver | TspAgentDriver:
+) -> NativeAgentDriver | ClaudeSdkAgentDriver | TspAgentDriver | PiAgentDriver:
     driver_type = driver_config.driver_type
     if isinstance(driver_type, str):
         driver_type = DriverType.value_of(driver_type) or DriverType.NATIVE
@@ -33,4 +34,6 @@ def build_agent_driver(
         return ClaudeSdkAgentDriver(host, driver_config)
     if driver_type == DriverType.TSP:
         return TspAgentDriver(host, driver_config)
+    if driver_type == DriverType.PI:
+        return PiAgentDriver(host, driver_config)
     raise ValueError(f"未知 agent driver 类型: {driver_type}")

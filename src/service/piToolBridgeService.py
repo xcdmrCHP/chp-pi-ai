@@ -1,0 +1,273 @@
+"""Pi 工具桥的业务侧实现。
+
+Pi（Node）运行中调用工具时，经 ``/internal/v1/tools/execute`` 交给这里执行。
+分层意图：controller 只做协议与鉴权，真正的业务判定与副作用落在本 service。
+
+三条硬约束（都来自真实踩过的失败模式）：
+
+1. **未知 run 一律拒绝**。运行上下文由 driver 在启动 run 前登记；没登记的调用
+   无法确定属于哪个 Agent/房间，放行等于让外部请求凭空触发业务动作。
+2. **租约校验先于幂等命中**。已被接管的运行即使携带旧 tool_call_id，也必须拒绝，
+   不能让"缓存里有结果"变成绕过租约的通道。
+3. **副作用只执行一次**。同一 ``(run_id, tool_call_id)`` 重放返回首次结果，
+   绝不再跑一遍业务逻辑（重复发言、重复改任务状态是最典型的后果）。
+
+阶段说明：登记表与幂等表目前是进程内内存。进程重启会丢失，届时已执行的副作用
+无法凭表判断 —— 这部分必须迁到数据库（``task_runs``/``tool_invocations``），
+属于后续工单；在迁移完成前，重启后的运行按"待核查"处理，不自动重放。
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+from dataclasses import dataclass, field
+from typing import Any
+
+from service import funcToolService, roomService
+from service.roomService import ToolCallContext
+
+logger = logging.getLogger(__name__)
+
+# 本轮结束类工具：成功即表示"这个 Agent 这一轮主动收尾"。
+_FINISH_TOOL_NAME = "finish_action"
+
+
+@dataclass
+class PiRunContext:
+    """一次 Pi 运行所需的业务上下文。
+
+    只存标识，不存 ORM 对象：运行可能跨多轮 await，持有对象会让状态快照失真。
+    """
+
+    run_id: str
+    agent_id: int
+    team_id: int
+    lease_epoch: int
+    room_id: int | None = None
+    job_id: int | None = None
+    # 已返回给模型的工具结论，键为 tool_call_id。
+    results: dict[str, "PiToolResult"] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class PiToolResult:
+    """工具执行结论；``completed`` 表示业务侧认可本轮可以结束。"""
+
+    status: str
+    completed: bool
+    result_text: str
+    message: str = ""
+
+
+# run_id → 运行上下文。运行结束由 `forget_run` 清理，避免进程内表无限增长。
+_runs: dict[str, PiRunContext] = {}
+
+
+def register_run(
+    run_id: str,
+    *,
+    agent_id: int,
+    team_id: int,
+    lease_epoch: int,
+    room_id: int | None = None,
+    job_id: int | None = None,
+) -> PiRunContext:
+    """登记一次运行。重复登记同一 run_id 视为同一运行（幂等）。"""
+    existing = _runs.get(run_id)
+    if existing is not None:
+        return existing
+    context = PiRunContext(
+        run_id=run_id,
+        agent_id=agent_id,
+        team_id=team_id,
+        lease_epoch=lease_epoch,
+        room_id=room_id,
+        job_id=job_id,
+    )
+    _runs[run_id] = context
+    return context
+
+
+def forget_run(run_id: str) -> None:
+    """运行结束后清理上下文。"""
+    _runs.pop(run_id, None)
+
+
+def reset() -> None:
+    """清空全部运行上下文；仅用于测试与进程级重启。"""
+    _runs.clear()
+
+
+#: 结束本轮的工具名。只有它成功才代表业务侧认可"这一轮结束"。
+FINISH_TOOL_NAME = "finish_action"
+
+
+async def describe_tools(run_id: str) -> dict[str, Any]:
+    """返回该运行可用工具的 OpenAI schema 与结束类工具名。
+
+    为什么由 Python 提供而不是 Node 硬编码：工具的参数名、必填项与权限都由业务侧
+    定义，Node 另写一份必然漂移（真实验收时就出现了 `finish_action(reason=...)`
+    与业务签名不匹配、`send_chat_msg` 缺 `room_name`）。这里直接用注册表里的
+    schema，保证两个驱动看到同一份工具定义。
+    """
+    from service import funcToolService
+    from service.agentService import toolRegistry
+    from dal.db import gtAgentManager
+
+    context = _runs.get(run_id)
+    if context is None:
+        return {"status": "rejected", "message": f"未知运行: {run_id}", "tools": []}
+
+    agent = await gtAgentManager.get_agent_by_id(context.agent_id)
+    if agent is None:
+        return {"status": "rejected", "message": f"Agent 不存在: {context.agent_id}", "tools": []}
+
+    # 与其它驱动共用同一套授权推导：先按 Agent 的 allow_tools 解析出工具名，
+    # 只暴露它本来就能用的工具，避免 Pi 越权看到别的工具。
+    registry = toolRegistry.AgentToolRegistry()
+    for tool in funcToolService.get_tools():
+        registry.register(
+            tool,
+            funcToolService.run_tool_call,
+            marks_turn_finish=tool.function.name == FINISH_TOOL_NAME,
+        )
+    specs = toolRegistry.build_runtime_allow_specs(agent.allow_tools, is_root_leader=False)
+    allowed_names = set(registry.resolve_enabled_tool_names(specs))
+
+    tools = []
+    for tool in funcToolService.get_tools():
+        name = tool.function.name
+        if name not in allowed_names:
+            continue
+        payload = tool.model_dump(mode="json", by_alias=True)
+        # 结束类工具单独标记：运行时据此判断"哪个工具的结果意味着本轮可以结束"。
+        payload["marks_turn_finish"] = name == FINISH_TOOL_NAME
+        tools.append(payload)
+    return {
+        "status": "ok",
+        "finish_tool_names": [FINISH_TOOL_NAME],
+        "tools": tools,
+    }
+
+
+def _result_to_text(payload: dict[str, Any]) -> str:
+    """把工具返回字典转成给模型看的文本。
+
+    优先 ``message``（业务文案已面向模型），否则整体序列化，保证模型总能拿到内容而不是空串。
+    """
+    message = payload.get("message")
+    if isinstance(message, str) and message.strip():
+        return message
+    return json.dumps(payload, ensure_ascii=False)
+
+
+async def execute_tool(
+    *,
+    run_id: str,
+    lease_epoch: int,
+    tool_call_id: str,
+    tool_name: str,
+    args: dict[str, Any],
+) -> PiToolResult:
+    """执行一次工具调用；所有拒绝路径都返回结构化结论而不是抛异常。"""
+    context = _runs.get(run_id)
+    if context is None:
+        # 未登记 = 无法确定属于哪个 Agent，必须拒绝而不是"尽力执行"。
+        return PiToolResult(
+            status="rejected",
+            completed=False,
+            result_text="",
+            message=f"未知运行: {run_id}",
+        )
+
+    if lease_epoch != context.lease_epoch:
+        return PiToolResult(
+            status="rejected",
+            completed=False,
+            result_text="",
+            message=f"租约代次不匹配: 期望 {context.lease_epoch}, 收到 {lease_epoch}",
+        )
+
+    # 幂等必须在租约校验之后：否则旧代次可以靠缓存绕过租约。
+    cached = context.results.get(tool_call_id)
+    if cached is not None:
+        return PiToolResult(
+            status="duplicate",
+            completed=cached.completed,
+            result_text=cached.result_text,
+            message=cached.message,
+        )
+
+    if tool_name == _FINISH_TOOL_NAME:
+        outcome = await _execute_finish_action(context, args)
+    else:
+        outcome = await _execute_func_tool(context, tool_name, args, tool_call_id)
+
+    context.results[tool_call_id] = outcome
+    return outcome
+
+
+async def _execute_func_tool(
+    context: PiRunContext,
+    tool_name: str,
+    args: dict[str, Any],
+    tool_call_id: str,
+) -> PiToolResult:
+    """把工具调用转给现有 funcToolService 执行。
+
+    复用现有工具实现，而不是在 Pi 侧另写一套：团队权限、房间状态、任务状态机
+    这些校验必须只有一份，否则两个驱动会走出不同行为。
+    """
+    room = roomService.get_room(context.room_id) if context.room_id is not None else None
+    tool_context = ToolCallContext(
+        agent_id=context.agent_id,
+        team_id=context.team_id,
+        chat_room=room,
+        tool_name=tool_name,
+        # job 对象由 driver 侧另行补全；工具实现目前只读 `agent_id`/`chat_room`。
+        schedule_job=None,
+    )
+    payload = await funcToolService.run_tool_call(
+        json.dumps(args, ensure_ascii=False),
+        tool_context,
+    )
+    success = payload.get("success", True) is True
+    logger.info(
+        "[PI] 工具执行完毕: run_id=%s call_id=%s tool=%s success=%s",
+        context.run_id, tool_call_id, tool_name, success,
+    )
+    return PiToolResult(
+        status="ok" if success else "error",
+        # 普通工具不结束本轮；结束由 finish_action 单独表达。
+        completed=False,
+        result_text=_result_to_text(payload),
+    )
+
+
+async def _execute_finish_action(context: PiRunContext, args: dict[str, Any]) -> PiToolResult:
+    """执行 ``finish_action``，其成功即业务侧认可本轮结束。
+
+    单独走一条路径而不是复用通用分支，是因为只有它的返回值决定 run 的结算状态。
+    """
+    room = roomService.get_room(context.room_id) if context.room_id is not None else None
+    tool_context = ToolCallContext(
+        agent_id=context.agent_id,
+        team_id=context.team_id,
+        chat_room=room,
+        tool_name=_FINISH_TOOL_NAME,
+        schedule_job=None,
+    )
+    payload = await funcToolService.run_tool_call(
+        json.dumps(args, ensure_ascii=False),
+        tool_context,
+    )
+    success = payload.get("success", True) is True
+    logger.info(
+        "[PI] finish_action: run_id=%s success=%s", context.run_id, success,
+    )
+    return PiToolResult(
+        status="ok" if success else "error",
+        completed=success,
+        result_text=_result_to_text(payload),
+    )

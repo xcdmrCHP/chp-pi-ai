@@ -168,6 +168,8 @@ class DriverType(EnhanceEnum):
     NATIVE = "native"           # 原生 OpenAI API 驱动
     CLAUDE_SDK = "claude_sdk"   # Claude Agent SDK 驱动
     TSP = "tsp"                 # TSP 协议驱动
+    # Pi Runtime 驱动：模型对话与工具循环在独立 Node 进程内完成，Python 只做业务判定。
+    PI = "pi"                   # Pi Agent Runtime 驱动
 
 
 class RoleTemplateType(EnhanceEnum):

@@ -131,6 +131,20 @@ async def get_running_jobs(agent_id: int) -> list[GtScheduleJob]:
     )
 
 
+async def update_job_task_data(job_id: int, task_data: dict) -> None:
+    """整体覆盖调度任务的 task_data。
+
+    只给"需要把运行代次写回任务"的场景用（Pi 驱动的 attempt）：代次必须落库，
+    否则进程重启后重试会复用旧代次、命中运行时幂等分支拿到旧结果。
+    """
+    await (
+        GtScheduleJob
+        .update(task_data=task_data)
+        .where(GtScheduleJob.id == job_id)
+        .aio_execute()
+    )
+
+
 async def update_job_status(
     job_id: int,
     status: ScheduleJobStatus,

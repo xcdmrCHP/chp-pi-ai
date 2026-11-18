@@ -71,5 +71,6 @@ def _get_driver_description(driver_type: DriverType) -> str:
         DriverType.NATIVE: "原生 OpenAI API 驱动",
         DriverType.CLAUDE_SDK: "Claude Agent SDK 驱动",
         DriverType.TSP: "TSP 协议驱动",
+        DriverType.PI: "Pi Agent Runtime 驱动（需在设置中启用 Pi Runtime）",
     }
     return descriptions.get(driver_type, "")

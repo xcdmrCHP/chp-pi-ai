@@ -17,7 +17,7 @@ from model.dbModel.gtAgent import GtAgent
 from service.agentService.agent import Agent
 from service.agentService.driver import normalize_driver_config
 from service.agentService.promptBuilder import build_agent_system_prompt
-from service import llmService, roomService, persistenceService, deptService, agentActivityService, serviceUtil, containerService
+from service import llmService, roomService, persistenceService, deptService, agentActivityService, serviceUtil, containerService, piRuntimeService
 from dal.db import gtTeamManager, gtAgentManager, gtRoleTemplateManager, gtScheduleJobManager
 from peewee import IntegrityError
 from exception import TogoException
@@ -166,6 +166,31 @@ async def _ensure_special_agents_exist() -> None:
             logger.info(f"创建 SpecialAgent 记录: id={agent_id}, name={special.name}")
 
 
+def resolve_local_base_url() -> str:
+    """拼出后端自身的本机访问地址。
+
+    端口以运行期实际监听值为准：命令行 `--port` 会覆盖配置文件，
+    两者各算一套会让工具回调打到错误的端口。
+    """
+    port = getattr(configUtil.get_app_config().setting, "bind_port", 8180)
+    return f"http://127.0.0.1:{port}"
+
+
+def _inject_pi_runtime_options(driver_config: Any) -> None:
+    """把 Pi 运行时端点注入驱动配置。
+
+    只在运行时确实就绲时注入；未启用就不写这些键，让 Pi 驱动在 `startup()`
+    里报明确错误，而不是带着空地址去发请求。
+    """
+    endpoint = piRuntimeService.get_endpoint()
+    if endpoint is None:
+        return
+    driver_config.options["runtime_url"] = endpoint.base_url
+    driver_config.options["runtime_token"] = endpoint.token
+    # 工具回调走本机 HTTP，地址取后端实际监听端口。
+    driver_config.options["backend_base_url"] = resolve_local_base_url()
+
+
 async def _init_and_start_agent(
     gt_agent: GtAgent,
     gt_role_template: Any,
@@ -191,6 +216,9 @@ async def _init_and_start_agent(
     )
     driver_config.options["tool_allow_specs"] = gt_agent.allow_tools
     driver_config.options["is_root_leader"] = is_root_leader
+    # Pi 驱动需要运行时端点与本机回调地址；其它驱动读不到这些键也不会受影响。
+    driver_config.options["team_id"] = team_id
+    _inject_pi_runtime_options(driver_config)
     os.makedirs(agent_workdir, exist_ok=True)
     full_prompt = await build_agent_system_prompt(
         team_id=team_id,

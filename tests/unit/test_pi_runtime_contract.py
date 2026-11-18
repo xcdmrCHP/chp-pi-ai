@@ -1,0 +1,292 @@
+"""Pi 接入契约的单元测试。
+
+覆盖的是"错了会静默产生错误业务结果"的点，而不是实现细节：
+
+- run_id / 租约必须由 job 与 attempt 决定，重放才不会重复执行副作用；
+- 结算必须要求业务完成信号，否则 frame 会被误标成功；
+- 加急能力位与循环所有权必须解耦，否则 Pi 的 steer 会被判不可用；
+- 工具桥的拒绝顺序（先租约、后幂等）不能倒置。
+"""
+
+from __future__ import annotations
+
+# 重模块（service / model / peewee）一律在用例内导入：collect 会执行本文件的顶层
+# 导入，而 chat_flow 的 forked 用例要在子进程重新导入全部已加载模块；顶层导入重模块
+# 会拉长该窗口，让时间敏感的用例更容易超时。
+# 见 .docs/note/pitfalls/chat-flow-timing-flaky.md。
+import pytest
+
+
+class _HistoryItem:
+    """最小 history item：与 AgentHistoryStore 的元素形状一致。"""
+
+    def __init__(self, role: object, content: str) -> None:
+        self.role = role
+        self.message = type("Msg", (), {"content": content})()
+
+
+class _FakeHost:
+    """只提供驱动真正读取的字段，避免把 DB/房间依赖拖进单测。"""
+
+    def __init__(self, items: list[_HistoryItem]) -> None:
+        self.gt_agent = type("GtAgent", (), {"id": 7, "name": "unit-agent"})()
+        self.system_prompt = "系统提示"
+        self.agent_workdir = "/tmp/pi-unit"
+        self._history = items
+        self.tool_registry = type("Registry", (), {})()
+
+
+def _make_driver(items: list[_HistoryItem]) -> object:
+    """构造不启动运行时的驱动实例；只测纯逻辑，不发请求。"""
+    from constants import DriverType
+    from service.agentService.driver.base import AgentDriverConfig
+    from service.agentService.driver.piDriver import PiAgentDriver
+
+    return PiAgentDriver(
+        _FakeHost(items),  # type: ignore[arg-type]
+        AgentDriverConfig(
+            driver_type=DriverType.PI,
+            options={"team_id": 3, "runtime_url": "http://127.0.0.1:1", "runtime_token": "x" * 16},
+        ),
+    )
+
+
+def _make_job(job_id: int = 11, attempt: int | None = None) -> object:
+    """构造只填必要字段的 job；不落库。"""
+    from constants import ScheduleJobType
+    from model.dbModel.gtScheduleJob import GtScheduleJob
+
+    task_data = {} if attempt is None else {"pi_attempt": attempt}
+    return GtScheduleJob(id=job_id, agent_id=7, job_type=ScheduleJobType.ROOM_MESSAGE, task_data=task_data)
+
+
+def test_driver_declares_capabilities_independently() -> None:
+    """循环所有权与加急能力必须是两个独立声明。
+
+    当前 Pi 的 steer 注入链路未接线，所以 `supports_steer` 是 False（加急会明确
+    降级为普通消息）。它仍需是独立属性：接线完成后只改这一处即可打开。
+    """
+    driver = _make_driver([])
+    # 循环在 Node 里，宿主管线不能驱动：否则两套循环并存。
+    assert driver.host_managed_turn_loop is False
+    # 独立声明：不能由 host_managed_turn_loop 推导（否则接线时无法单独打开）。
+    assert driver.supports_steer is False
+
+
+def test_steer_capability_of_base_driver_follows_turn_loop(monkeypatch: pytest.MonkeyPatch) -> None:
+    """旧驱动默认沿用宿主管循环的结论，避免这次改动让既有加急功能回归。"""
+    from service.agentService.driver.base import AgentDriver, AgentDriverConfig
+
+    base = AgentDriver(_FakeHost([]), AgentDriverConfig())  # type: ignore[arg-type]
+    assert base.host_managed_turn_loop is False
+    assert base.supports_steer is False
+
+
+def test_run_id_is_stable_per_job_and_attempt() -> None:
+    """同一 job 的同一 attempt 必须得到同一个 run_id，重放才能幂等。"""
+    driver = _make_driver([])
+    job = _make_job()
+    assert driver._build_run_id(job) == "job-11-a1"
+    # 属性重算不能引入随机性。
+    assert driver._build_run_id(job) == "job-11-a1"
+    # 换 attempt 才算新运行，租约代次同步推进。
+    assert driver._build_run_id(_make_job(attempt=2)) == "job-11-a2"
+    assert driver._lease_epoch(_make_job(attempt=2)) == 2
+
+
+def test_attempt_falls_back_to_one_on_invalid_value() -> None:
+    """脏数据不能让整轮崩掉，也不能复用异常代次。"""
+    from model.dbModel.gtScheduleJob import GtScheduleJob
+
+    driver = _make_driver([])
+    assert driver._lease_epoch(_make_job(attempt=0)) == 1
+    assert driver._lease_epoch(GtScheduleJob(id=12, agent_id=7, task_data={"pi_attempt": "abc"})) == 1
+
+
+def test_turn_prompt_uses_last_user_message() -> None:
+    """取最后一条用户消息：房间轮次与协作任务注入的都是完整 prompt。"""
+    from constants import OpenaiApiRole
+
+    driver = _make_driver([
+        _HistoryItem(OpenaiApiRole.USER, "旧消息"),
+        _HistoryItem(OpenaiApiRole.ASSISTANT, "旧回复"),
+        _HistoryItem(OpenaiApiRole.USER, "本轮完整提示"),
+    ])
+    assert driver._build_turn_prompt(_make_job()) == "本轮完整提示"
+
+
+def test_turn_prompt_ignores_non_user_and_empty_content() -> None:
+    """没有可用提示词时返回空串，交给上层按"无事可做"收尾。"""
+    from constants import OpenaiApiRole
+
+    driver = _make_driver([
+        _HistoryItem(OpenaiApiRole.USER, "   "),
+        _HistoryItem(OpenaiApiRole.TOOL, "工具结果"),
+    ])
+    assert driver._build_turn_prompt(_make_job()) == ""
+
+
+@pytest.fixture(autouse=True)
+def _stub_activity(monkeypatch: pytest.MonkeyPatch):
+    """替换活动记录：它需要真实 GtAgent，单测只关心结算判定。"""
+    from service.agentService.driver import piDriver as pi_driver_module
+
+    recorded: list[str] = []
+
+    async def fake_add_activity(**kwargs):
+        recorded.append(kwargs.get("detail", ""))
+        return None
+
+    monkeypatch.setattr(pi_driver_module.agentActivityService, "add_activity", fake_add_activity)
+    return recorded
+
+
+@pytest.mark.asyncio
+async def test_settle_rejects_success_without_business_signal() -> None:
+    """运行成功但业务未完成时必须抛错，不能让 job 被标为 COMPLETED。"""
+    from service.agentService.driver.piRuntimeClient import PiRunResult
+
+    driver = _make_driver([])
+    result = PiRunResult(
+        run_id="job-11-a1", status="NEEDS_RECONCILIATION", business_completed=False,
+    )
+    from exception import TogoException
+    from service.agentService.driver.piDriver import ERROR_PI_RUN_NEEDS_RECONCILIATION
+
+    with pytest.raises(TogoException) as exc:
+        await driver._settle(_make_job(), result)
+    assert exc.value.error_code == ERROR_PI_RUN_NEEDS_RECONCILIATION
+
+
+@pytest.mark.asyncio
+async def test_settle_rejects_failed_run() -> None:
+    """运行失败同样要抛错，让 JobConsumer 走 FAILED 分支而不是继续推进。"""
+    from service.agentService.driver.piRuntimeClient import PiRunResult
+
+    driver = _make_driver([])
+    result = PiRunResult(run_id="job-11-a1", status="FAILED", business_completed=False, error="boom")
+    from exception import TogoException
+    from service.agentService.driver.piDriver import ERROR_PI_RUN_FAILED
+
+    with pytest.raises(TogoException) as exc:
+        await driver._settle(_make_job(), result)
+    assert exc.value.error_code == ERROR_PI_RUN_FAILED
+
+
+@pytest.mark.asyncio
+async def test_settle_accepts_completed_run() -> None:
+    """两个条件都满足时正常返回，不抛错。"""
+    from service.agentService.driver.piRuntimeClient import PiRunResult
+
+    driver = _make_driver([])
+    result = PiRunResult(run_id="job-11-a1", status="SUCCEEDED", business_completed=True)
+    await driver._settle(_make_job(), result)
+
+
+@pytest.mark.asyncio
+async def test_tool_bridge_rejects_unknown_run() -> None:
+    """未登记的运行不能触发任何业务动作。"""
+    from service import piToolBridgeService
+
+    piToolBridgeService.reset()
+    result = await piToolBridgeService.execute_tool(
+        run_id="missing", lease_epoch=1, tool_call_id="c1", tool_name="send_chat_msg", args={},
+    )
+    assert result.status == "rejected"
+
+
+@pytest.mark.asyncio
+async def test_tool_bridge_checks_lease_before_idempotency(monkeypatch: pytest.MonkeyPatch) -> None:
+    """旧代次即使携带已缓存的 tool_call_id 也必须被拒，不能靠缓存绕过租约。"""
+    from service import piToolBridgeService
+
+    piToolBridgeService.reset()
+    piToolBridgeService.register_run(
+        "run-1", agent_id=7, team_id=3, lease_epoch=2, room_id=None, job_id=11,
+    )
+
+    calls: list[str] = []
+
+    async def fake_run_tool_call(function_args: str, context=None):
+        calls.append(getattr(context, "tool_name", ""))
+        return {"success": True, "message": "ok"}
+
+    from service import funcToolService
+
+    monkeypatch.setattr(funcToolService, "run_tool_call", fake_run_tool_call)
+
+    first = await piToolBridgeService.execute_tool(
+        run_id="run-1", lease_epoch=2, tool_call_id="c1", tool_name="send_chat_msg", args={"msg": "hi"},
+    )
+    assert first.status == "ok"
+
+    replay = await piToolBridgeService.execute_tool(
+        run_id="run-1", lease_epoch=2, tool_call_id="c1", tool_name="send_chat_msg", args={"msg": "hi"},
+    )
+    assert replay.status == "duplicate"
+    assert len(calls) == 1, "重放不得再次执行业务逻辑"
+
+    stale = await piToolBridgeService.execute_tool(
+        run_id="run-1", lease_epoch=1, tool_call_id="c1", tool_name="send_chat_msg", args={"msg": "hi"},
+    )
+    assert stale.status == "rejected"
+    piToolBridgeService.reset()
+
+
+@pytest.mark.asyncio
+async def test_failed_run_advances_attempt(monkeypatch: pytest.MonkeyPatch) -> None:
+    """失败后必须推进 attempt 并落库，否则重试会命中旧 run_id 拿到旧结果。"""
+    from dal.db import gtScheduleJobManager
+
+    written: list[tuple[int, dict]] = []
+
+    async def fake_update(job_id: int, task_data: dict) -> None:
+        written.append((job_id, task_data))
+
+    monkeypatch.setattr(gtScheduleJobManager, "update_job_task_data", fake_update)
+
+    driver = _make_driver([])
+    job = _make_job(attempt=1)
+    with pytest.raises(Exception):
+        await driver._settle(job, _settle_result("FAILED", False))
+
+    assert written == [(11, {"pi_attempt": 2})]
+    # 内存对象同步更新，后续同一 job 再算 attempt 不会读到旧值。
+    assert job.task_data["pi_attempt"] == 2
+
+
+@pytest.mark.asyncio
+async def test_successful_run_does_not_advance_attempt(monkeypatch: pytest.MonkeyPatch) -> None:
+    """成功不推进代次：否则一次成功运行会被记成"又来了一次尝试"。"""
+    from dal.db import gtScheduleJobManager
+
+    written: list[tuple[int, dict]] = []
+
+    async def fake_update(job_id: int, task_data: dict) -> None:
+        written.append((job_id, task_data))
+
+    monkeypatch.setattr(gtScheduleJobManager, "update_job_task_data", fake_update)
+
+    driver = _make_driver([])
+    job = _make_job(attempt=1)
+    await driver._settle(job, _settle_result("SUCCEEDED", True))
+    assert written == []
+
+
+def _settle_result(status: str, completed: bool):
+    """构造结算用的运行结果。"""
+    from service.agentService.driver.piRuntimeClient import PiRunResult
+
+    return PiRunResult(run_id="job-11-a1", status=status, business_completed=completed)
+
+
+def test_system_prompt_carries_tool_contract() -> None:
+    """工具行动约定必须随系统提示下发。
+
+    Pi 的循环在 Node 里，宿主的 hint/reminder 机制不参与；约定不下发时模型只输出
+    文字，既不进聊天室也不结束本轮（真实验收时已实测到）。
+    """
+    driver = _make_driver([])
+    prompt = driver._effective_system_prompt
+    assert "send_chat_msg" in prompt
+    assert "finish_action" in prompt

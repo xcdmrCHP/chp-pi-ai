@@ -21,6 +21,20 @@ export interface RuntimeConfig {
   /** real 模式下的 Provider 名与模型名。 */
   readonly provider: string;
   readonly model: string;
+  /**
+   * 自定义 Provider 的接入信息（可选）。
+   *
+   * 存在 baseUrl 时优先按"OpenAI 兼容端点"装配，而不是查找内置 provider 模块：
+   * 这样接自建/第三方网关不需要改代码，也不必把密钥写进源码。
+   */
+  readonly baseUrl: string;
+  readonly apiKey: string;
+  /** 模型协议；目前支持 openai-completions。 */
+  readonly api: string;
+  /** Pi 的 models.json 路径；给出时按 modelRef 从中解析 Provider 与模型。 */
+  readonly modelsFile: string;
+  /** 形如 `provider/model`，用于在 modelsFile 中定位配置。 */
+  readonly modelRef: string;
   /** Pi Session 与工作目录的落地根目录。 */
   readonly dataDir: string;
 }
@@ -57,6 +71,12 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): RuntimeConfig 
     modelMode,
     provider: env.CHP_PI_AI_RUNTIME_PROVIDER ?? "anthropic",
     model: env.CHP_PI_AI_RUNTIME_MODEL ?? "",
+    baseUrl: env.CHP_PI_AI_RUNTIME_BASE_URL ?? "",
+    // 密钥只经环境变量进入子进程内存，绝不写进日志与事件。
+    apiKey: env.CHP_PI_AI_RUNTIME_API_KEY ?? "",
+    api: env.CHP_PI_AI_RUNTIME_API ?? "openai-completions",
+    modelsFile: env.CHP_PI_AI_RUNTIME_MODELS_FILE ?? "",
+    modelRef: env.CHP_PI_AI_RUNTIME_MODEL_REF ?? "",
     dataDir: env.CHP_PI_AI_RUNTIME_DATA_DIR ?? "",
   };
 }

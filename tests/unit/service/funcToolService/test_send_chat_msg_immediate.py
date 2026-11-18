@@ -30,9 +30,15 @@ def _context(agent_id: int = 1, chat_room: MagicMock | None = None) -> ToolCallC
     return ToolCallContext(agent_id=agent_id, team_id=1, chat_room=chat_room)
 
 
-def _target_agent(host_managed: bool):
+def _target_agent(supports_steer: bool, host_managed: bool | None = None):
+    """构造对方 Agent 的能力声明。
+
+    `supports_steer` 才是加急判据；`host_managed_turn_loop` 只是循环所有权，
+    两者刻意分开（Pi 驱动是"不管循环但支持 steer"）。
+    """
     agent = MagicMock()
-    agent.host_managed_turn_loop = host_managed
+    agent.supports_steer = supports_steer
+    agent.host_managed_turn_loop = supports_steer if host_managed is None else host_managed
     return agent
 
 
@@ -54,7 +60,7 @@ async def _send(room: MagicMock, ctx: ToolCallContext, insert_immediately: bool,
 async def test_agent_to_agent_private_room_keeps_immediate() -> None:
     """双 AI 单聊 + 对方支持 host loop → 真正加急写入，返回不带降级说明。"""
     room = _room(RoomType.PRIVATE, [1, 2])
-    result = await _send(room, _context(agent_id=1), True, _target_agent(host_managed=True))
+    result = await _send(room, _context(agent_id=1), True, _target_agent(supports_steer=True))
 
     assert result["success"] is True
     room.add_message.assert_awaited_once()
@@ -85,14 +91,28 @@ async def test_operator_private_room_downgrades_with_note() -> None:
 
 
 @pytest.mark.asyncio
-async def test_agent_without_host_loop_downgrades_with_note() -> None:
-    """对方驱动不支持 host_managed_turn_loop → 降级并说明原因。"""
+async def test_agent_without_steer_downgrades_with_note() -> None:
+    """对方驱动不支持运行中插入 → 降级并说明原因。"""
     room = _room(RoomType.PRIVATE, [1, 2])
-    result = await _send(room, _context(agent_id=1), True, _target_agent(host_managed=False))
+    result = await _send(room, _context(agent_id=1), True, _target_agent(supports_steer=False))
 
     assert result["success"] is True
     assert room.add_message.await_args.kwargs["insert_immediately"] is False
     assert "对方当前驱动不支持运行中加急注入" in result["message"]
+
+
+@pytest.mark.asyncio
+async def test_steer_capability_does_not_depend_on_turn_loop() -> None:
+    """循环交给外部进程但声明支持 steer 时，加急必须生效（Pi 的情形）。"""
+    room = _room(RoomType.PRIVATE, [1, 2])
+    result = await _send(
+        room, _context(agent_id=1), True,
+        _target_agent(supports_steer=True, host_managed=False),
+    )
+
+    assert result["success"] is True
+    assert room.add_message.await_args.kwargs["insert_immediately"] is True
+    assert "注：" not in result["message"]
 
 
 @pytest.mark.asyncio
@@ -126,7 +146,7 @@ async def test_private_room_without_other_member_downgrades_with_neutral_note() 
 async def test_default_false_sends_plain_message() -> None:
     """不传 insert_immediately → 普通消息，且不附加任何降级说明。"""
     room = _room(RoomType.PRIVATE, [1, 2])
-    result = await _send(room, _context(agent_id=1), False, _target_agent(host_managed=True))
+    result = await _send(room, _context(agent_id=1), False, _target_agent(supports_steer=True))
 
     assert result["success"] is True
     assert room.add_message.await_args.kwargs["insert_immediately"] is False

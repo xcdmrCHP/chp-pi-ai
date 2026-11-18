@@ -9,6 +9,7 @@
 """
 import os
 import platform
+import shutil
 import sys
 
 _SRC = os.path.dirname(os.path.abspath(__file__))   # = repo/src/
@@ -82,6 +83,57 @@ BUILTIN_SKILLS_DIR = os.path.join(ASSETS_DIR, "skills")
 USER_SKILLS_DIR = os.path.join(STORAGE_ROOT, "skills")
 CONFIG_DIR = STORAGE_ROOT
 PRESET_DIR = os.path.abspath(os.environ.get("TEAMAGENT_PRESET_DIR") or os.path.join(ASSETS_DIR, "preset"))
+
+
+# Pi Runtime 在打包产物中的相对位置：与 assets 同级，便于桌面与 Docker 复用同一套布局。
+_PI_RUNTIME_DIR_NAME = "pi-runtime"
+
+
+def _resolve_pi_runtime_dir() -> str:
+    """定位 pi-runtime 产物目录（含 dist/ 与生产 node_modules）。
+
+    源码模式直接用仓库里的 ``pi-runtime/``；打包模式按与 ``assets`` 相同的探测
+    策略，先 ``_MEIPASS`` 再可执行文件同级，避开不同 PyInstaller/Tauri 布局差异。
+    """
+    if not _IS_FROZEN:
+        return os.path.abspath(os.path.join(_ROOT, _PI_RUNTIME_DIR_NAME))
+
+    exe_dir = os.path.dirname(os.path.abspath(sys.executable))
+    candidates = [
+        os.path.join(_MEIPASS, _PI_RUNTIME_DIR_NAME),
+        os.path.join(exe_dir, _PI_RUNTIME_DIR_NAME),
+        os.path.join(exe_dir, "_internal", _PI_RUNTIME_DIR_NAME),
+    ]
+    for candidate in candidates:
+        if os.path.isdir(candidate):
+            return candidate
+    return candidates[0]
+
+
+def get_pi_runtime_entry_path() -> str:
+    """返回运行时 Node 入口（``dist/server.js``）。
+
+    只报路径不查存在性：存在性由启动阶段统一校验并给出可操作错误信息。
+    """
+    return os.path.join(_resolve_pi_runtime_dir(), "dist", "server.js")
+
+
+def get_pi_runtime_node_binary() -> str | None:
+    """解析 Node 可执行文件路径，找不到返回 ``None``。
+
+    优先级：显式配置的环境变量 → 打包内自带 runtime → PATH。打包自带排在前，
+    是为了不让用户机器上碰巧存在的旧 Node 改变产品行为（SDK 要求 >= 22.19）。
+    """
+    explicit = os.environ.get("CHP_PI_AI_NODE_BIN", "").strip()
+    if explicit:
+        return explicit if os.path.isfile(explicit) else None
+
+    if _IS_FROZEN:
+        bundled = os.path.join(_resolve_pi_runtime_dir(), "bin", "node")
+        if os.path.isfile(bundled):
+            return bundled
+
+    return shutil.which("node")
 
 
 def get_gtsp_binary_path() -> str:

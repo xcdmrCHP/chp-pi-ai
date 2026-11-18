@@ -550,7 +550,7 @@ async def save_agent(
         name: 成员名称，团队内唯一标识，不能使用系统保留名称，也不能包含路径分隔符、Windows 非法字符或控制字符。
         role_template_name: 要绑定的角色模板名称。
         model: 可选模型覆盖；省略表示不覆盖模板或系统默认模型。
-        driver: 驱动类型，可选 native、claude_sdk、tsp，默认 tsp。
+        driver: 驱动类型，可选 native、claude_sdk、tsp、pi，默认 tsp。pi 需要系统已启用 Pi Runtime。
         allow_tools: 可见工具列表，元素为工具名（如 "read_file"）或类别语法（如 "Category:Read"），类别与工具名自动合并。可分配类别只 Read、Write、Execute 三类（Basic 自动开启、Admin 拒绝显式分配，根主管自动获得 Admin）。省略（None）= 默认授予 Basic、Read、Write、Execute；更新已有成员时省略会重置为该默认。
         allow_skills: 可见技能名称列表，如 ["frontend-design"]；load_skill 只能加载已授权的技能。省略（None）= 全部技能；[] = 不授权任何技能；更新已有成员时省略会重置为该默认。
         i18n: 多语言名称，如 {"display_name": {"zh-CN": "Alice", "en": "Alice"}}。
@@ -579,7 +579,7 @@ async def save_agent(
 
     driver_type = DriverType.value_of(driver)
     if driver_type is None:
-        return {"success": False, "message": "成员 driver 只允许 native、claude_sdk 或 tsp。"}
+        return {"success": False, "message": "成员 driver 只允许 native、claude_sdk、tsp 或 pi。"}
 
     error_msg = validate_tool_allow_specs(allow_tools or [])
     if error_msg is not None:
@@ -1005,7 +1005,7 @@ async def _resolve_effective_immediate(
 ) -> tuple[bool, str]:
     """计算实际生效的 insert_immediately 与降级说明。
 
-    只有「私聊 + 对方是 AI + 对方驱动支持 host_managed_turn_loop」才真正加急；
+    只有「私聊 + 对方是 AI + 对方驱动支持运行中插入（supports_steer）」才真正加急；
     其余情况一律降级为普通消息，并返回一句说明拼进工具返回文案（不抛错）。
 
     返回 (effective_immediate, downgrade_note)；downgrade_note 为空串表示未降级。
@@ -1031,7 +1031,7 @@ async def _resolve_effective_immediate(
     from service import agentService
 
     target_agent = agentService.get_agent_or_none(other_id)
-    if target_agent is None or not target_agent.host_managed_turn_loop:
+    if target_agent is None or not target_agent.supports_steer:
         return False, "（注：对方当前驱动不支持运行中加急注入，已按普通消息送达）"
 
     return True, ""

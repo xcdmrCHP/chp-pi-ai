@@ -13,6 +13,7 @@ from util import llmApiUtil, configUtil, logUtil
 from util.configUtil.configTypes import AppConfig
 from service import (
     messageBus,
+    piRuntimeService,
     schedulerService,
     agentService,
     roomService,
@@ -183,6 +184,8 @@ async def main(
 
     # ── 阶段 1：基础启动 ──────────────────────────────────────────────────────
     logger.info("[启动] 阶段 1/4：基础 service 启动")
+    # Pi Runtime 必须早于 agentService：Agent 恢复时会构建 Pi 驱动并读取运行时端点。
+    await piRuntimeService.startup()
     await messageBus.startup()
     await llmService.startup()
     await funcToolService.startup()
@@ -237,6 +240,8 @@ async def main(
         # 所以这里**不需要**再扫描或批量 stop 容器：既不会拖慢停机，也不会留下
         # 「backend 说已停机、容器还在跑」的窗口。
         await agentService.shutdown()
+        # 顺序不能反：driver 关闭 HTTP 客户端之后才能停运行时，否则会留下未完成的连接。
+        await piRuntimeService.shutdown()
         await persistenceService.shutdown()
         await ormService.shutdown()
         funcToolService.shutdown()

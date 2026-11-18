@@ -26,6 +26,44 @@ export interface ToolBridgeOptions {
 
 const DEFAULT_TIMEOUT_MS = 15_000;
 
+/** Python 下发的工具定义（OpenAI function schema 原样保留）。 */
+export interface ToolSchema {
+  readonly type?: string;
+  readonly function: {
+    readonly name: string;
+    readonly description?: string;
+    readonly parameters?: Record<string, unknown>;
+  };
+  /** 该工具成功即意味着"本轮行动结束"。 */
+  readonly marks_turn_finish?: boolean;
+}
+
+/**
+ * 从 Python 拉取本次运行的可用工具。
+ *
+ * 必须向业务侧要定义，不能在 Node 里写死：参数名、必填项与授权范围都由业务决定，
+ * 两边各写一份必然漂移（真实运行过 `finish_action` 参数不匹配、`send_chat_msg`
+ * 缺 `room_name` 的链路）。
+ */
+export async function fetchToolSchemas(options: ToolBridgeOptions): Promise<ToolSchema[]> {
+  const response = await fetch(`${options.backendBaseUrl}/internal/v1/tools/schema`, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      "x-internal-token": options.internalToken,
+    },
+    body: JSON.stringify({ run_id: options.runId }),
+  });
+  if (!response.ok) {
+    throw new Error(`拉取工具清单失败: HTTP ${response.status}`);
+  }
+  const payload = (await response.json()) as { status?: string; message?: string; tools?: ToolSchema[] };
+  if (payload.status !== "ok") {
+    throw new Error(`拉取工具清单被拒: ${payload.message ?? payload.status}`);
+  }
+  return payload.tools ?? [];
+}
+
 /**
  * 调用 Python 执行一个工具。
  *
@@ -92,42 +130,21 @@ function toAgentResult(reply: ToolExecutionReply): AgentToolResult<{ status: str
   };
 }
 
-/** 构造本原型需要的两个协作工具。 */
-export function buildToolBridge(options: ToolBridgeOptions): AgentTool<any>[] {
-  const chatMessage: AgentTool<any> = {
-    name: "send_chat_msg",
-    label: "在聊天室发言",
-    description: "在当前聊天室发送一条消息。发言内容会展示给用户和其他 Agent。",
-    parameters: {
-      type: "object",
-      properties: {
-        msg: { type: "string", description: "要发送的消息正文" },
+/** 把 Python 下发的 schema 逐个包装成 Pi 的 AgentTool。 */
+export function buildToolBridge(options: ToolBridgeOptions, schemas: readonly ToolSchema[]): AgentTool<any>[] {
+  return schemas.map((schema) => {
+    const fn = schema.function;
+    const tool: AgentTool<any> = {
+      name: fn.name,
+      label: fn.name,
+      description: fn.description ?? "",
+      parameters: fn.parameters ?? { type: "object", properties: {} },
+      execute: async (toolCallId: string, params: unknown) => {
+        const args = (params ?? {}) as Record<string, unknown>;
+        const reply = await executeOnBackend(options, toolCallId, fn.name, args);
+        return toAgentResult(reply);
       },
-      required: ["msg"],
-    },
-    execute: async (toolCallId, params) => {
-      const args = params as { msg?: string };
-      const reply = await executeOnBackend(options, toolCallId, "send_chat_msg", { msg: args.msg ?? "" });
-      return toAgentResult(reply);
-    },
-  };
-
-  const finishAction: AgentTool<any> = {
-    name: "finish_action",
-    label: "结束本轮行动",
-    description: "结束当前轮次的行动，把发言机会交给队友。已完成所有行动时必须调用。",
-    parameters: {
-      type: "object",
-      properties: {
-        reason: { type: "string", description: "可选：结束原因" },
-      },
-    },
-    execute: async (toolCallId, params) => {
-      const args = params as { reason?: string };
-      const reply = await executeOnBackend(options, toolCallId, "finish_action", { reason: args.reason ?? "" });
-      return toAgentResult(reply);
-    },
-  };
-
-  return [chatMessage, finishAction];
+    };
+    return tool;
+  });
 }
