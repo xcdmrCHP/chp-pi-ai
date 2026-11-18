@@ -3,10 +3,11 @@ import logging
 from service import messageBus
 from service.messageBus import EventBusMessage
 from service import agentService, roomService as chat_room, serviceUtil
-from dal.db import gtScheduleJobManager
-from constants import MessageBusTopic, ScheduleJobType, SpecialAgent, ScheduleState
+from dal.db import gtAgentManager, gtScheduleJobManager, gtTeamManager
+from constants import DriverType, MessageBusTopic, ScheduleJobType, SpecialAgent, ScheduleState
 from model.coreModel.serviceStatus import ServiceStatusInfo
 from model.dbModel.gtAgent import GtAgent
+from service import piRuntimeService
 from util import configUtil
 
 logger = logging.getLogger(__name__)
@@ -68,8 +69,40 @@ async def startup() -> None:
     messageBus.subscribe(MessageBusTopic.ROOM_STATUS_CHANGED, _on_room_status_changed)
 
 
+async def pi_only_scheduling_ready() -> bool:
+    """Pi-only 部署是否具备调度条件（对应 step4_contract §12 的方案 B）。
+
+    判定分三步，任何一步不满足都不放行：
+
+    1. Pi 运行时进程确实在跑（配置开着但进程起不来时不能假装可用）；
+    2. 至少存在一个有成员的启用团队（没有 Agent 就无所谓调度）；
+    3. 这些成员**全部**是 Pi 驱动。
+
+    第 3 条是方案 B 的核心：混合团队里若有非 Pi 驱动，那些 Agent 的推理依赖项目 LLM，
+    放行会让它们运行到 turn 才失败 —— 那种失败出现得晚、还夹在正常调度里，很难归因。
+    宁可继续阻塞并提示去配 LLM。
+    """
+    if not piRuntimeService.is_running():
+        return False
+
+    teams = await gtTeamManager.get_all_teams(enabled=True)
+    has_agent = False
+    for team in teams:
+        agents = await gtAgentManager.get_team_all_agents(team.id)
+        for agent in agents:
+            if agent.driver != DriverType.PI:
+                return False
+            has_agent = True
+    return has_agent
+
+
 async def start_schedule() -> None:
-    """检查前置条件并尝试开启调度。成功切到 RUNNING 并激活所有 team，否则切到 BLOCKED。"""
+    """检查前置条件并尝试开启调度。成功切到 RUNNING 并激活所有 team，否则切到 BLOCKED。
+
+    前置条件有两条通路：项目 LLM 已配置，或「Pi-only 且运行时可用」。
+    后者让只用 Pi 的部署不必为了开调度而配置一份用不到的 LLM
+    （见 `.docs/design/2026-11-16-pi-runtime-integration/step4_contract.md` §12）。
+    """
     global _schedule_state, _schedule_not_running_reason
     if configUtil.get_app_config().setting.demo_mode.read_only:
         _schedule_state = ScheduleState.BLOCKED
@@ -80,14 +113,26 @@ async def start_schedule() -> None:
     if configUtil.is_initialized():
         _schedule_state = ScheduleState.RUNNING
         _schedule_not_running_reason = ""
-        logger.info("调度闸门已开启: state=%s", _schedule_state.value)
+        logger.info("调度闸门已开启: state=%s, source=llm", _schedule_state.value)
         _publish_state_change()
         await start_scheduling(team_name=None)
-    else:
-        _schedule_state = ScheduleState.BLOCKED
-        _schedule_not_running_reason = "未配置大模型服务，请到后台配置大模型服务"
-        logger.info("调度闸门已阻塞: state=%s, reason=%s", _schedule_state.value, _schedule_not_running_reason)
+        return
+
+    if await pi_only_scheduling_ready():
+        _schedule_state = ScheduleState.RUNNING
+        _schedule_not_running_reason = ""
+        logger.info("调度闸门已开启: state=%s, source=pi_runtime（未配置项目 LLM）", _schedule_state.value)
         _publish_state_change()
+        await start_scheduling(team_name=None)
+        return
+
+    _schedule_state = ScheduleState.BLOCKED
+    # 文案要说清"两种通路都不满足"，否则只用 Pi 的用户会一直以为系统坏着。
+    _schedule_not_running_reason = (
+        "未配置大模型服务，且 Pi Runtime 不可用（未启用或未就绪），请在后台配置其中之一"
+    )
+    logger.info("调度闸门已阻塞: state=%s, reason=%s", _schedule_state.value, _schedule_not_running_reason)
+    _publish_state_change()
 
 
 def stop_schedule(reason: str = "") -> None:

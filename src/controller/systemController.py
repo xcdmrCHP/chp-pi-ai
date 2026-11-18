@@ -3,7 +3,7 @@ import os
 
 from controller.baseController import BaseHandler
 from constants import ScheduleState
-from service import ormService, schedulerService, updateService
+from service import ormService, piRuntimeService, schedulerService, updateService
 from util import configUtil
 from version import __version__
 
@@ -14,7 +14,12 @@ class SystemStatusHandler(BaseHandler):
     """GET /system/status.json — 返回系统运行状态（含初始化状态）。"""
 
     async def get(self):
-        initialized = configUtil.is_initialized()
+        # 两条通路都算"已初始化"：配了项目 LLM，或 Pi Runtime 在跑且成员全是 Pi 驱动。
+        # 只报 configUtil.is_initialized() 会让只用 Pi 的部署在界面上显示"未配置大模型服务"，
+        # 与实际能正常调度矛盾。
+        llm_ready = configUtil.is_initialized()
+        pi_ready = await schedulerService.pi_only_scheduling_ready()
+        initialized = llm_ready or pi_ready
         schedule_state = schedulerService.get_schedule_state()
         not_running_reason = schedulerService.get_schedule_not_running_reason()
         setting = configUtil.get_app_config().setting
@@ -34,10 +39,14 @@ class SystemStatusHandler(BaseHandler):
             "version": __version__,
             "auto_check_update": setting.auto_check_update,
         }
-        if initialized:
+        if llm_ready:
             response["default_llm_server"] = setting.default_models.primary
+        elif pi_ready:
+            # 不谎报模型：Pi 的模型由运行时决定，前端据此显示"Pi Runtime"。
+            response["inference_source"] = "pi_runtime"
+            response["pi_runtime_ready"] = piRuntimeService.is_running()
         else:
-            response["message"] = "当前未配置大模型服务"
+            response["message"] = "当前未配置大模型服务，Pi Runtime 也不可用"
 
         self.return_json(response)
 

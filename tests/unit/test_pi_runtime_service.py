@@ -136,3 +136,84 @@ async def test_internal_token_comes_from_runtime_service(monkeypatch: pytest.Mon
 
     assert piRuntimeService.get_internal_token() == "runtime-only-token"
     assert _internal_token() == "runtime-only-token"
+
+
+@pytest.mark.asyncio
+async def test_pi_only_gate_requires_running_runtime(monkeypatch: pytest.MonkeyPatch) -> None:
+    """方案 B：运行时没跑就不能放行调度。
+
+    配置里开着 enabled 不代表进程可用（可能会话目录缺失、版本不达标）；
+    只看配置会让调度"开起来了但每一轮都失败"。
+    """
+    from service import piRuntimeService, schedulerService
+
+    monkeypatch.setattr(piRuntimeService, "is_running", lambda: False)
+    assert await schedulerService.pi_only_scheduling_ready() is False
+
+
+@pytest.mark.asyncio
+async def test_pi_only_gate_requires_agents(monkeypatch: pytest.MonkeyPatch) -> None:
+    """没有任何成员的启用团队不需要调度，也不该被当成"Pi-only 就绪"。"""
+    from dal.db import gtAgentManager, gtTeamManager
+    from service import piRuntimeService, schedulerService
+
+    monkeypatch.setattr(piRuntimeService, "is_running", lambda: True)
+
+    async def _teams(enabled=None):
+        return [type("Team", (), {"id": 1})()]
+
+    async def _agents(team_id, **_kwargs):
+        return []
+
+    monkeypatch.setattr(gtTeamManager, "get_all_teams", _teams)
+    monkeypatch.setattr(gtAgentManager, "get_team_all_agents", _agents)
+    assert await schedulerService.pi_only_scheduling_ready() is False
+
+
+@pytest.mark.asyncio
+async def test_pi_only_gate_rejects_mixed_team(monkeypatch: pytest.MonkeyPatch) -> None:
+    """混合团队不放行：非 Pi 成员的推理依赖项目 LLM，放行会让它们到 turn 才失败。"""
+    from dal.db import gtAgentManager, gtTeamManager
+    from service import piRuntimeService, schedulerService
+
+    monkeypatch.setattr(piRuntimeService, "is_running", lambda: True)
+
+    async def _teams(enabled=None):
+        return [type("Team", (), {"id": 1})()]
+
+    async def _agents(team_id, **_kwargs):
+        return [
+            type("Agent", (), {"driver": _pi()}),
+            type("Agent", (), {"driver": __import__("constants").DriverType.PI}),
+        ]
+
+    monkeypatch.setattr(gtTeamManager, "get_all_teams", _teams)
+    monkeypatch.setattr(gtAgentManager, "get_team_all_agents", _agents)
+    assert await schedulerService.pi_only_scheduling_ready() is True
+
+
+@pytest.mark.asyncio
+async def test_pi_only_gate_accepts_all_pi_agents(monkeypatch: pytest.MonkeyPatch) -> None:
+    """全部成员都是 Pi 且运行时在跑 → 放行。"""
+    from constants import DriverType
+    from dal.db import gtAgentManager, gtTeamManager
+    from service import piRuntimeService, schedulerService
+
+    monkeypatch.setattr(piRuntimeService, "is_running", lambda: True)
+
+    async def _teams(enabled=None):
+        return [type("Team", (), {"id": 1})()]
+
+    async def _agents(team_id, **_kwargs):
+        return [type("Agent", (), {"driver": DriverType.PI})()]
+
+    monkeypatch.setattr(gtTeamManager, "get_all_teams", _teams)
+    monkeypatch.setattr(gtAgentManager, "get_team_all_agents", _agents)
+    assert await schedulerService.pi_only_scheduling_ready() is True
+
+
+def _pi():
+    """取 PI 枚举的辅助函数。"""
+    from constants import DriverType
+
+    return DriverType.PI
