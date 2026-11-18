@@ -26,7 +26,7 @@ from typing import Any
 
 from constants import ScheduleJobType
 from model.dbModel.gtScheduleJob import GtScheduleJob
-from service import funcToolService, roomService
+from service import containerExecService, funcToolService, roomService
 from service.roomService import ToolCallContext
 
 logger = logging.getLogger(__name__)
@@ -137,6 +137,7 @@ async def describe_tools(run_id: str) -> dict[str, Any]:
 
     # 与其它驱动共用同一套授权推导：先按 Agent 的 allow_tools 解析出工具名，
     # 只暴露它本来就能用的工具，避免 Pi 越权看到别的工具。
+    exec_tool_names = set(funcToolService.EXEC_TOOL_NAMES)
     registry = toolRegistry.AgentToolRegistry()
     for tool in funcToolService.get_tools():
         registry.register(
@@ -147,10 +148,18 @@ async def describe_tools(run_id: str) -> dict[str, Any]:
     specs = toolRegistry.build_runtime_allow_specs(agent.allow_tools, is_root_leader=False)
     allowed_names = set(registry.resolve_enabled_tool_names(specs))
 
+    # 执行容器工具额外追加：它们不进 allow_tools 授权集（那是角色模板层面的可见工具），
+    # 是否可用只由"容器是否真的能干活"决定 —— 列给模型一个注定失败的工具，
+    # 会让它把环境问题误判成自己用错了参数。
+    exec_tools = []
+    if containerExecService.is_available():
+        exec_tools = funcToolService.get_exec_tools()
+
     tools = []
-    for tool in funcToolService.get_tools():
+    for tool in list(funcToolService.get_tools()) + exec_tools:
         name = tool.function.name
-        if name not in allowed_names:
+        # 容器工具不走 allow_tools 过滤，其余仍按 Agent 授权集判断。
+        if name not in exec_tool_names and name not in allowed_names:
             continue
         payload = tool.model_dump(mode="json", by_alias=True)
         # 结束类工具单独标记：运行时据此判断"哪个工具的结果意味着本轮可以结束"。
@@ -163,13 +172,38 @@ async def describe_tools(run_id: str) -> dict[str, Any]:
     }
 
 
+#: 工具返回里"数据主体"的字段名，按优先级排列。
+#:
+#: 只把 `message` 发给模型是不够的：容器命令的 stdout、文件内容、查询结果都在这些键里，
+#: 丢掉它们等于让模型"执行成功但看不到结果"（实测模型会回一句
+#: "container_bash 未回显 stdout"，然后改用写文件再读回来绕过）。
+_PAYLOAD_BODY_KEYS = ("content", "stdout", "result", "data")
+
+
 def _result_to_text(payload: dict[str, Any]) -> str:
     """把工具返回字典转成给模型看的文本。
 
-    优先 ``message``（业务文案已面向模型），否则整体序列化，保证模型总能拿到内容而不是空串。
+    规则：主体数据（content/stdout/result/data）与说明文案（message）都保留；
+    两者都没有时整体序列化，保证模型总能拿到内容而不是空串。
     """
+    body = ""
+    for key in _PAYLOAD_BODY_KEYS:
+        value = payload.get(key)
+        if isinstance(value, str) and value.strip():
+            body = value.strip()
+            break
+        if value is not None and not isinstance(value, str):
+            body = json.dumps(value, ensure_ascii=False)
+            break
+
     message = payload.get("message")
-    if isinstance(message, str) and message.strip():
+    has_message = isinstance(message, str) and message.strip()
+
+    if body and has_message:
+        return f"{message}\n{body}"
+    if body:
+        return body
+    if has_message:
         return message
     return json.dumps(payload, ensure_ascii=False)
 

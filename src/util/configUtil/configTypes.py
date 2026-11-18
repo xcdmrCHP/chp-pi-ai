@@ -196,6 +196,37 @@ class DefaultModelSlots(BaseModel):
     advanced: str = ""
 
 
+class AgentContainerConfig(BaseModel):
+    """Agent 执行容器：Pi 跑命令与读写文件所在的受控 Docker 环境。
+
+    默认关闭。安全边界全部显式配置，不依赖镜像/守护进程默认值 ——
+    默认值随环境变化，而"能不能出网、会不会吃光内存"必须可预期。
+    """
+    model_config = ConfigDict(extra="ignore")
+
+    enabled: bool = False
+    image: str = "ubuntu:24.04"
+    # 默认不出网：执行容器通常不需要联网，需要时由使用者显式打开。
+    network: str = "none"
+    cpus: str = "1"
+    memory: str = "2g"
+    # 进程数上限：防止 fork 炸弹类命令拖垮宿主。
+    pids_limit: int = 256
+    # 单条命令的执行上限；命令可能挂住，必须有硬上限。
+    exec_timeout_seconds: int = 120
+    # 容器内运行用户（`uid:gid`）。
+    #
+    # 默认 1000:1000（主流镜像都有这个普通用户）。留空 = 镜像默认，实测 ubuntu 镜像就是
+    # root，而 root 往挂载目录写文件会让宿主上的文件属主变成 root —— 用户随后连自己
+    # 的产物都删不掉（真实踩到）。若所用镜像没有该 uid，改为镜像内的实际用户或留空。
+    user: str = "1000:1000"
+
+    def model_post_init(self, __context: Any) -> None:
+        # 网络模式是安全边界的一部分，非法值必须在启动期暴露而不是运行时才失败。
+        if self.network not in ("none", "bridge", "host"):
+            raise ValueError(f"agent_container.network 只支持 none/bridge/host，当前为 {self.network}")
+
+
 class PiRuntimeConfig(BaseModel):
     """Pi Runtime（Node 进程）的启用开关与模型选择。
 
@@ -295,6 +326,8 @@ class SettingConfig(BaseModel):
     default_room_max_rounds: int = 100
     # Pi Runtime 开关与模型；默认关闭，开启前需确认运行时产物可用。
     pi_runtime: PiRuntimeConfig = Field(default_factory=PiRuntimeConfig)
+    # Agent 执行容器（Pi 的命令执行与文件读写落在这里）；默认关闭。
+    agent_container: AgentContainerConfig = Field(default_factory=AgentContainerConfig)
     db_path: str = Field(default_factory=_default_db_path)
     workspace_root: str | None = Field(default_factory=_default_workspace_root)
     bind_host: str = "0.0.0.0"  # HTTP 服务绑定地址

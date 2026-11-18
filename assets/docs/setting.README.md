@@ -238,6 +238,32 @@ Pi Runtime 是独立的 Node sidecar，承载 Pi SDK 的模型对话与工具循
 
 运行时端口由内核分配，内部 token 每次启动随机生成，都不需要在这里配置。
 
+## `agent_container` 配置
+
+Pi 执行命令、读写文件的受控 Docker 容器。**默认关闭**；关闭时相关工具不会出现在模型清单里。
+
+| 字段 | 默认 | 说明 |
+| :--- | :--- | :--- |
+| `enabled` | `false` | 是否启用执行容器 |
+| `image` | `ubuntu:24.04` | 容器镜像；需事先 `docker pull`，否则首次创建会失败 |
+| `network` | `none` | `none` / `bridge` / `host`。默认不出网 |
+| `cpus` / `memory` / `pids_limit` | `1` / `2g` / `256` | 资源配额；没有配额时一个失控命令能拖垮宿主 |
+| `exec_timeout_seconds` | `120` | 单条命令上限；命令可能挂住 |
+| `user` | `1000:1000` | 容器内运行用户。默认非 root：以 root 写入挂载目录会让宿主文件属主变 root，用户删不掉自己的产物 |
+
+路径约定：相对路径基于容器内 `/workspace/self`（Agent 私有目录，可写）；
+团队共享目录挂在 `/workspace/team_shared`（只读）。绝对路径与 `..` 会被拒绝。
+
+```json
+{
+  "agent_container": {
+    "enabled": true,
+    "image": "ubuntu:24.04",
+    "network": "none"
+  }
+}
+```
+
 ## `auth` 配置
 
 API 鉴权配置，用于保护后端接口：
@@ -512,6 +538,24 @@ Note: with `model_mode=real` you must be able to identify a concrete model (`mod
 
 The runtime's port is allocated by the kernel and its internal token is generated per start;
 neither needs to be configured here.
+
+## `agent_container` Configuration
+
+A controlled Docker container where Pi runs commands and reads/writes files.
+**Disabled by default**; when disabled these tools never reach the model.
+
+| Field | Default | Description |
+| :--- | :--- | :--- |
+| `enabled` | `false` | Enable the execution container |
+| `image` | `ubuntu:24.04` | Image; pull it beforehand or the first create fails |
+| `network` | `none` | `none` / `bridge` / `host`. No network by default |
+| `cpus` / `memory` / `pids_limit` | `1` / `2g` / `256` | Quotas; without them one runaway command can take down the host |
+| `exec_timeout_seconds` | `120` | Per-command limit; commands can hang |
+| `user` | `1000:1000` | Non-root by default: running as root makes files in the mounted directory owned by root on the host, so users cannot delete their own output |
+
+Paths: relative paths resolve under `/workspace/self` (the agent's private directory, writable);
+the team shared directory is mounted read-only at `/workspace/team_shared`.
+Absolute paths and `..` are rejected.
 
 ## `auth` Configuration
 

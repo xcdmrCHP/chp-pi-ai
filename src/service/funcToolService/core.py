@@ -17,6 +17,10 @@ from .tools import (
     delete_container,
     delete_dept,
     delete_role_template,
+    container_bash,
+    container_list_dir,
+    container_read_file,
+    container_write_file,
     delete_room,
     enter_container,
     exit_to_host,
@@ -115,6 +119,17 @@ CONTAINER_TOOL_NAMES = (
     "delete_container",
 )
 
+# 执行容器工具（Pi 专用）：跑命令与读写文件，落在隔离容器内。
+# 与上面的"沙箱管理"工具分开：这组是干活用的，是否暴露由容器可用性决定。
+EXEC_TOOL_NAMES = (
+    "container_bash",
+    "container_read_file",
+    "container_write_file",
+    "container_list_dir",
+)
+
+_exec_func_tools: dict[str, FuncTool] = {}
+
 _container_func_tools: dict[str, FuncTool] = {}
 
 
@@ -127,16 +142,36 @@ def load_container_func_tools() -> dict[str, FuncTool]:
     return _container_func_tools
 
 
+def load_exec_func_tools() -> dict[str, FuncTool]:
+    """加载执行容器工具（`startup` 时一并构建）。"""
+    global _exec_func_tools
+    _exec_func_tools = {
+        name: FuncTool(name, globals()[name]) for name in EXEC_TOOL_NAMES
+    }
+    return _exec_func_tools
+
+
+def get_exec_tools() -> list[llmApiUtil.OpenAITool]:
+    """返回执行容器工具的 schema 列表（仅在容器可用时由调用方对外暴露）。"""
+    return build_tools(_exec_func_tools.values())
+
+
 def get_func_tool(name: str) -> FuncTool | None:
-    # 执行时按名字查找必须覆盖两组工具：容器工具只是「默认不暴露」给
-    # Native / Claude SDK，并不代表它们不能被 TSP driver 执行。
-    return _func_tools.get(name) or _container_func_tools.get(name)
+    # 执行时按名字查找必须覆盖**三组**工具：它们只是「默认不暴露」，
+    # 并不代表不能被调用。少查一组会出现"schema 下发了、执行时 Function not found"
+    # 这种自相矛盾的现象（实测踩到：模型看到 container_bash，调用却报未注册）。
+    return (
+        _func_tools.get(name)
+        or _container_func_tools.get(name)
+        or _exec_func_tools.get(name)
+    )
 
 
 def _reset() -> None:
     """纯资源清理：正常 shutdown 与启动失败回滚共用；幂等。"""
     _func_tools.clear()
     _container_func_tools.clear()
+    _exec_func_tools.clear()
 
 
 @serviceUtil.service_start_wrapper(s_status, on_error=_reset)
@@ -144,15 +179,21 @@ async def startup() -> None:
     """加载启用的函数列表，须在首次调用 get_tools 前调用一次。"""
     load_func_tools()
     load_container_func_tools()
+    # 执行容器工具与其它工具一起构建，避免每次 get_tools 现造（schema 生成有开销）。
+    load_exec_func_tools()
 
 
 def get_tools(include_container_tools: bool = False) -> list[llmApiUtil.OpenAITool]:
     """返回已初始化的工具列表。
 
     Args:
-        include_container_tools: 是否包含容器沙箱工具。默认 False——只有
-            `TspAgentDriver` 需要（容器工具要切换 gtsp 执行环境），Native /
-            Claude SDK 暴露出来只会误导模型（§6.1 生效范围）。
+        include_container_tools: 是否包含「沙箱管理」类工具（创建/进入/退出容器）。
+            默认 False。Pi-only 后没有驱动能切换执行环境，这组工具不再对模型暴露；
+            对不支持切换的驱动暴露它，等于让模型以为进了容器、命令其实打在宿主。
+
+    注意「执行容器工具」（`get_exec_tools`，跑命令与读写文件）不在这里返回：
+    是否暴露取决于 `agent_container.enabled` 与 docker 可用性，由
+    `piToolBridgeService.describe_tools` 决定。
     """
     tools = list(_func_tools.values())
     if include_container_tools:

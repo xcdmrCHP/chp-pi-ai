@@ -16,6 +16,16 @@
     "api_key": "",
     "api": "openai-completions"
   },
+  "agent_container": {
+    "enabled": false,
+    "image": "ubuntu:24.04",
+    "network": "none",
+    "cpus": "1",
+    "memory": "2g",
+    "pids_limit": 256,
+    "exec_timeout_seconds": 120,
+    "user": "1000:1000"
+  },
   "llm_providers": [
     {
       "name": "qwen",

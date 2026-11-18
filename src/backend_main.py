@@ -13,6 +13,7 @@ from util import llmApiUtil, configUtil, logUtil
 from util.configUtil.configTypes import AppConfig
 from service import (
     messageBus,
+    containerExecService,
     piRuntimeService,
     schedulerService,
     agentService,
@@ -189,6 +190,8 @@ async def main(
     await messageBus.startup()
     await llmService.startup()
     await funcToolService.startup()
+    # 执行容器按需创建，启动时只做单例复位，不会跑 docker。
+    await containerExecService.startup()
     await ormService.startup(app_config.setting.db_path)
     await persistenceService.startup()
     await agentService.startup()
@@ -245,6 +248,7 @@ async def main(
         await persistenceService.shutdown()
         await ormService.shutdown()
         funcToolService.shutdown()
+        await containerExecService.shutdown()
         skillService.shutdown()
         roomService.shutdown()
         await presetService.shutdown()

@@ -510,3 +510,33 @@ async def test_settle_closes_turn_even_on_failure(monkeypatch: pytest.MonkeyPatc
     with pytest.raises(Exception):
         await driver.run_task_turn(_make_job(), 1)
     assert len(closed) == 1
+
+
+def test_tool_result_text_keeps_stdout() -> None:
+    """工具结果文本必须保留数据主体，不能只剩说明文案。
+
+    回归点：`container_bash` 返回 `{success, exit_code, stdout, message}`，
+    只发 message 会让模型"执行成功但看不到任何输出"（真实验收时模型据此判定
+    "未回显 stdout"，改用写文件再读回绕过）。
+    """
+    from service.piToolBridgeService import _result_to_text
+
+    text = _result_to_text(
+        {"success": True, "exit_code": 0, "stdout": "x86_64\nUID=0\n", "message": "命令执行完成"}
+    )
+    assert "x86_64" in text, text
+    assert "命令执行完成" in text, text
+
+
+def test_tool_result_text_prefers_body_for_file_content() -> None:
+    """文件读写类工具用 `content` 承载数据，同样不能被 message 顶掉。"""
+    from service.piToolBridgeService import _result_to_text
+
+    assert _result_to_text({"success": True, "content": "文件内容"}) == "文件内容"
+
+
+def test_tool_result_text_falls_back_to_message() -> None:
+    """没有数据主体的工具（如 send_chat_msg）继续只回 message。"""
+    from service.piToolBridgeService import _result_to_text
+
+    assert _result_to_text({"success": True, "message": "消息已送达"}) == "消息已送达"

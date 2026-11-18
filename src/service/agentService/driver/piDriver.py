@@ -61,6 +61,12 @@ class PiAgentDriver(AgentDriver):
         self._team_id = int(options.get("team_id") or 0)
         # 生效的系统提示：宿主提示 + 工具行动约定（见 _TOOL_ACTION_CONTRACT）。
         self._effective_system_prompt = f"{host.system_prompt}{_TOOL_ACTION_CONTRACT}"
+        # 执行容器可用时补一条路径约定：模型的相对路径都在容器私有目录内解析，
+        # 不说清会让它按宿主路径理解、写出一堆读不到的绝对路径。
+        from service import containerExecService
+
+        if containerExecService.is_available():
+            self._effective_system_prompt += f"\n\n【文件路径】{containerExecService.workspace_paths_note()}"
         self._client: PiRuntimeClient | None = None
         self._active_run_id: str | None = None
         #: 最近一次运行结果；供测试与上层诊断读取。

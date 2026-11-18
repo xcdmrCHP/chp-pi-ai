@@ -1440,6 +1440,81 @@ async def load_skill(
 
 
 # ---------------------------------------------------------------------------
+# ---------------------------------------------------------------------------
+# 执行容器工具（Pi 驱动专用）
+#
+# 与上面那组"沙箱管理"工具的区别：这些是**干活**的工具（跑命令、读写文件），
+# 只在 `agent_container.enabled` 且 docker 可用时暴露给模型；管理类工具继续
+# 只在显式调用时使用。路径一律相对 Agent 私有目录，逃逸由
+# `containerExecService._safe_rel_path` 拒绝。
+# ---------------------------------------------------------------------------
+
+
+async def container_bash(command: str, _context: ToolCallContext = None) -> dict:
+    """在你的执行容器里运行一条 shell 命令。
+
+    Args:
+        command: 要执行的 shell 命令；工作目录是你的私有目录。命令超时会返回失败。
+    """
+    if _context is None:
+        return {"success": False, "message": "当前没有激活的上下文。"}
+    from service import containerExecService
+
+    try:
+        return await containerExecService.tool_bash(_context.agent_id, command)
+    except TogoException as exc:
+        return _tool_error_result(exc)
+
+
+async def container_read_file(path: str, _context: ToolCallContext = None) -> dict:
+    """读取你私有目录里的文本文件。
+
+    Args:
+        path: 相对路径（相对你的私有目录），不要用绝对路径或 `..`。
+    """
+    if _context is None:
+        return {"success": False, "message": "当前没有激活的上下文。"}
+    from service import containerExecService
+
+    try:
+        return await containerExecService.tool_read_file(_context.agent_id, path)
+    except TogoException as exc:
+        return _tool_error_result(exc)
+
+
+async def container_write_file(path: str, content: str, _context: ToolCallContext = None) -> dict:
+    """写入你私有目录里的文本文件（覆盖写，父目录会自动创建）。
+
+    Args:
+        path: 相对路径（相对你的私有目录），不要用绝对路径或 `..`。
+        content: 文件内容。
+    """
+    if _context is None:
+        return {"success": False, "message": "当前没有激活的上下文。"}
+    from service import containerExecService
+
+    try:
+        return await containerExecService.tool_write_file(_context.agent_id, path, content)
+    except TogoException as exc:
+        return _tool_error_result(exc)
+
+
+async def container_list_dir(path: str = ".", _context: ToolCallContext = None) -> dict:
+    """列出你私有目录（或其子目录）的内容。
+
+    Args:
+        path: 相对路径，默认当前目录。
+    """
+    if _context is None:
+        return {"success": False, "message": "当前没有激活的上下文。"}
+    from service import containerExecService
+
+    try:
+        return await containerExecService.tool_list_dir(_context.agent_id, path)
+    except TogoException as exc:
+        return _tool_error_result(exc)
+
+
 # 容器沙箱工具（仅 TspAgentDriver 暴露，§6）
 # ---------------------------------------------------------------------------
 
