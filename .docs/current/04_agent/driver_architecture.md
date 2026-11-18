@@ -221,7 +221,13 @@ factory 位于 `driver/factory.py`。
 
 ## 现有 driver 实现
 
-### Native Driver
+### 已删除的驱动（历史）
+
+`nativeDriver.py` / `claudeSdkDriver.py` / `tspDriver.py` 已删除。它们各自维护一套推理循环与
+工具桥，Pi-only 之后没有存在价值。业务逻辑仍由 `AgentTurnRunner` 的 host 循环承载，
+测试通过 `tests/support/host_loop_driver.py` 驱动它。
+
+`Native Driver`
 
 文件：`driver/nativeDriver.py`
 

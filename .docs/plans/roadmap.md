@@ -362,6 +362,10 @@
 > `supports_steer` 独立能力位（当前 Pi 为 `False`，加急降级为普通消息）、Pi 默认关闭的开关。
 > 真实模型（`ae-commandcode/deepseek-v4.1-flash`）已完成本地端到端验收：
 > Pi 驱动 → Node 运行时 → 真实模型 → 工具回调 → 业务执行 → Agent 在聊天室实际发言。
+>
+> 已完成两项架构决策：**持久化 Session**（Pi `AgentSession` + JSONL，跨轮记忆与重启恢复
+> 均实测通过）与 **Pi-only 驱动收敛**（删除 native / claude_sdk / tsp，迁移 0022 归一存量）。
+> 代价是容器执行暂不可用，需把容器接进 Pi 工具后恢复。
 > 仍不具备：Session 与租约落库、事件落库与 Web 订阅、并发认领、加急注入、
 > LLM 对话写回项目 history、Worktree / Project / 决策 / 知识 / 自动合并等平台能力。
 >

@@ -190,22 +190,26 @@ src/
 
 ### 5.4 LLM 驱动层（`agentService/driver/`）
 
-采用**策略模式**，支持四种驱动：
+**Pi-only**：只剩 `PI` 一个驱动。
 
 | 驱动类型 | 说明 | 循环归属 | 运行中插话 |
 |---|---|---|---|
-| `NATIVE` | 原生 OpenAI 兼容 API | Python | 支持 |
-| `TSP` | TSP 协议驱动（Thinking-Step Protocol） | Python | 支持 |
-| `CLAUDE_SDK` | Claude Agent SDK 原生驱动 | Python | 支持 |
 | `PI` | Pi Agent Runtime（Node sidecar，默认关闭） | **Node** | 暂不支持（如实降级） |
 
-驱动由 `factory.py` 根据 `AgentDriverConfig.driver_type` 工厂创建。
+历史上并存过 `NATIVE` / `CLAUDE_SDK` / `TSP` 三套驱动（各自维护推理循环与工具桥），
+已删除；存量记录由迁移 0022 归一为 `PI`，`build_agent_driver` 收到旧值会直接抛错。
 
-「循环归属」由 `host_managed_turn_loop` 表达：`True` 表示宿主管线自己驱动
-「调模型 → 跑工具」；`PI` 为 `False`，整轮交给 Node 运行时。
-「运行中插话」由独立的 `supports_steer` 表达，**不能**由前者推导 —— 两者回答的是不同问题。
+`AgentTurnRunner` 仍保留 host 循环代码：房间消息同步、工具编排、上下文压缩等业务逻辑
+仍在它里面，只是不再有生产驱动走这条路径（Pi 的循环在 Node）。
+测试用 `tests/support/host_loop_driver.py` 驱动它，保持这些逻辑的回归覆盖。
+
+「循环归属」由 `host_managed_turn_loop` 表达（`PI` 为 `False`）；
+「运行中插话」由独立的 `supports_steer` 表达，两者**不能**互相推导。
 `PI` 的 `supports_steer` 当前为 `False`：加急注入链路未接线，消息按普通消息降级并附说明。
 接入预留见 `.docs/design/2026-11-16-pi-runtime-integration/step4_contract.md` §11。
+
+**容器执行当前不可用**：该能力原本由 TSP 驱动承载，驱动删除后没有入口；
+`containerService` 保留，`enter_container` 在 Pi 驱动上明确报 `driver_not_support_container`。
 
 ### 5.5 上下文压缩（`compact.py`）
 
@@ -312,7 +316,7 @@ AppConfig
 | 枚举 | 说明 |
 |---|---|
 | `LlmServiceType` | LLM 服务类型（openai-compatible / anthropic / google / deepseek） |
-| `DriverType` | Agent 驱动类型（native / tsp / claude_sdk / pi） |
+| `DriverType` | Agent 驱动类型（只剩 `pi`） |
 | `RoomType` | 房间类型（PRIVATE / GROUP） |
 | `RoomState` | 房间状态（INIT / SCHEDULING / IDLE） |
 | `AgentStatus` | Agent 状态（ACTIVE / IDLE / FAILED） |

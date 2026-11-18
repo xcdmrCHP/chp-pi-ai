@@ -40,8 +40,14 @@ QUEUED → CLAIMED → RUNNING → SETTLING → SUCCEEDED
 | `FAILED` | 运行抛错 | job 标 FAILED |
 | `CANCELLED` | 人工中止 | job 标 CANCELLED |
 
-**结算规则（已落地）**：Node 侧只在 `run.tool_end` 且 `toolName === "finish_action"` 且 `isError === false`
-时置 `businessCompleted`。任何其它工具成功都不算完成 —— `send_chat_msg` 成功只代表发了一条消息。
+**结算规则（已落地）**：Node 侧按 Python 回执的 `completed === true` 置 `businessCompleted`。
+
+不能按 `isError` 推断：`duplicate`（重放）既不是错误也不是完成，靠 isError 会把
+"首次失败 + 重放"判成成功。回执由工具桥按 `toolCallId` 记录后参与结算。
+
+取消独立成 `CANCELLED`：`/abort` 会置 `abortRequested`，结算优先级为
+「已取消 > 业务完成 > 待核查」。混进 FAILED 会让上层以为"可以重跑"，
+而用户其实是主动叫停的。任何其它工具成功都不算完成 —— `send_chat_msg` 成功只代表发了一条消息。
 
 Python 侧 `_settle` 在非成功时抛 `TogoException`，因此 `JobConsumer` 走 FAILED 分支而不是把 job 标成
 COMPLETED。这是本设计里最容易被写错的一处：`run_task_turn` 正常返回等于"这一轮成功了"。
@@ -126,11 +132,11 @@ Pi 显式覆写为 `False`。取值理由：加急消息目前只写进 host 侧
 
 | 项 | 现状 | 归属 |
 |----|------|------|
-| Session 持久化 | 运行时内存登记，重启即丢 | PR-007 之后的持久化工单 |
+| Session 持久化 | **已落地**：Pi `AgentSession` + JSONL，映射落盘 `sessions.index.json`，重启可恢复 | — |
 | 租约/幂等落库 | 进程内内存表，重启后无法判断已执行副作用 | 同上 |
 | 真实模型验收 | **已通过**（见 §9） | — |
 | 并发认领 | 未接入真实 `JobConsumer` 并发场景 | PR-007 |
-| 事件落库与断线补齐 | 事件只在运行时内存，Web 未订阅 | PR-004 剩余部分 |
+| 事件落库与断线补齐 | 事件仍只在运行时内存，Web 未订阅（已新增会话级事件适配） | PR-004 剩余部分 |
 | 加急注入（steer） | 能力位为 `False`，消息按普通消息降级 | PR-004 |
 | 文件写入/命令执行 | 未向 Pi 开放，仅业务工具 | 待 Worktree 与权限校验 |
 
@@ -169,6 +175,55 @@ Pi 显式覆写为 `False`。取值理由：加急消息目前只写进 host 侧
 | 模型不调工具时无纠正机制 | 宿主驱动有 `hint_prompt` 重试，Pi 侧只靠系统提示约束；连续不调工具会落到 NEEDS_RECONCILIATION |
 | 对话未写入项目 history | 仅 `send_chat_msg` 的发言落房间消息，LLM 对话本身不入 `agent_history` |
 | 加急（steer）未接线 | `supports_steer=False`，消息按普通消息降级 |
+
+## 10.1 会话体系（持久化 Session，已落地）
+
+三件事必须同时成立才算"会话被接管"，缺一件都会表现为"每轮失忆"：
+
+| 环节 | 实现 | 落点 |
+|------|------|------|
+| 会话持久化 | Pi `SessionManager` 写 JSONL，目录 `dataDir/sessions/<agent_id>/` | `pi-runtime/src/sessions/sessionRegistry.ts` |
+| 映射持久化 | `agent_id → session 文件` 落盘 `dataDir/sessions.index.json` | 同上 |
+| 恢复 | 启动 run 时按 `session_file` 打开既有会话 | `pi-runtime/src/runs/runExecutor.ts` |
+
+关键约束：
+
+- **同一 Agent 复用同一会话**（`session_mode=project`），保证跨轮记忆连续；
+  `session_mode=task` 另开新会话，用于需要隔离的任务。
+- 一个会话文件不允许被两个 run 并发写入（顺序与工具结果会交错）。
+- 自动压缩与手动 `/compact` 都由会话层负责，Python 不再重复实现 Pi 路径的压缩。
+- **关闭内置工具与资源加载**：`noTools: "builtin"` + `resources {noExtensions, noSkills,
+  noPromptTemplates, noThemes, noContextFiles}`。否则仓库里的 AGENTS.md / skills / extensions
+  会影响服务端进程行为，而工具本应只来自 Python 的授权清单。
+- real 模式必须把自己的 `ModelRuntime` 传给 `createAgentSession`：省略时 SDK 会新建默认
+  运行时去读 `~/.pi/agent/auth.json`，自定义 provider 永远「No API key found」。
+- fake 模式的 faux provider 无法注册进 `ModelRuntime`（不是标准 API），因此退回裸 `Agent`：
+  fake 只验证工具桥与结算契约，**会话与压缩必须用真实模型验收**。
+
+真实验收（2026-11-18，`ae-commandcode/deepseek-v4.1-flash`）：
+
+| 场景 | 结果 |
+|------|------|
+| 同一 session 连续两轮 | 第二轮正确回答第一轮告知的口令 |
+| Node 重启后继续 | 用同一 `session_ref` 恢复，仍能答出重启前的内容 |
+| 完整业务链路 | 控制房发消息 → Pi 发言落房间 → `SUCCEEDED` |
+
+## 10.2 驱动收敛为 Pi-only（已落地）
+
+`native` / `claude_sdk` / `tsp` 三套驱动已删除，`DriverType` 只剩 `PI`。
+
+| 项 | 处理 |
+|----|------|
+| 存量数据 | `assets/migrate/0022_unify_agent_driver_to_pi.sql` 把 `NATIVE/TSP/CLAUDE_SDK/空` 归一为 `PI` |
+| 工厂 | `build_agent_driver` 只造 Pi；传旧值直接抛错（不静默替换） |
+| 配置默认值 | `AgentPreset.driver`、`GtAgent.driver`、接口 schema 默认值均为 `PI` |
+| 前端 | `driver_types` 只返回一项，选择器退化为单项 |
+| 测试 | 业务逻辑（房间轮次/工具编排/压缩）改用 `tests/support/host_loop_driver.py` 覆盖，不启动 Node |
+
+**功能回退（必须知道）**：容器执行原本由 TSP 驱动承载（切换 gtsp 执行环境），
+驱动删除后**没有入口**。`containerService` 完整保留，`enter_container` 在 Pi 驱动上
+明确抛 `driver_not_support_container`，容器工具也不再对任何驱动暴露。
+恢复需要把容器执行接进 Pi 的工具（见 §8 与后续工单）。
 
 ## 11. 加急（steer）接入预留（未实现）
 

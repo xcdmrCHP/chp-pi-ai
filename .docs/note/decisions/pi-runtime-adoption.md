@@ -108,6 +108,48 @@ OpenAI function schema，Node 里不再出现任何业务工具名；结束类�
 重试才是一次真正的新运行；同时给运行日志补了 `_summarize_events`（模型文本 + 工具名），
 正是它让"工具调用成功但返回 401"一眼可见。
 
+## 三项架构决策（2026-11-18）
+
+### 1. 采用持久化 Session（Pi `AgentSession`）
+
+原先每次 run 都 `new Agent()`，**跨轮没有上下文**：Agent 看不到自己上一轮说过什么，
+更谈不上自动压缩。改用 Pi 的 `SessionManager`（JSONL 持久化）+ `createAgentSession`：
+
+- 会话文件按 `dataDir/sessions/<agent_id>/` 存放，`agent_id → 文件` 的映射落盘
+  `sessions.index.json`（映射丢了等于所有上下文断成新会话）；
+- 同一 Agent 复用同一会话，`session_mode=task` 才另开（隔离任务用）；
+- 自动与手动压缩都由会话层负责。
+
+实测（真实模型）：同一 session 连续两轮能答出第一轮告知的口令；Node 重启后
+用同一 `session_ref` 仍能恢复。
+
+踩到两个坑，都写进了契约文档 §10.1：
+- 省略 `modelRuntime` 时 SDK 会新建默认运行时读 `~/.pi/agent/auth.json`，
+  自定义 provider 永远「No API key found」；
+- `noTools: "all"` 会连自定义工具一起禁用 → 模型只说话不调工具 → 落到待核查。
+  正确值是 `"builtin"` + 显式 `tools` 白名单。
+
+### 2. 收敛为 Pi-only，删除另外三个驱动
+
+`native` / `claude_sdk` / `tsp` 三套驱动各自维护推理循环与工具桥，行为分叉且重复实现。
+删除后：`DriverType` 只剩 `PI`；工厂只造 Pi，传旧值**直接抛错**（不静默替换，
+否则"迁移没成功"会表现为"能跑但行为不对"）；存量由迁移 0022 归一。
+
+测试策略：房间轮次、工具编排、压缩这些业务逻辑仍在 `AgentTurnRunner` 的 host 循环里，
+测试用 `tests/support/host_loop_driver.py` 驱动它 —— 不是把旧驱动带回来，
+而是保留"宿主侧装配 + 业务逻辑"的回归覆盖，且不必启动 Node。
+
+### 3. 接受容器执行的功能回退（待恢复）
+
+容器执行原本由 TSP 驱动承载（切换 gtsp 执行环境）。驱动删除后**没有入口**：
+
+- `containerService` 完整保留（解析目标、校验状态、注入 gtsp、创建容器都在）；
+- `enter_container` 在 Pi 驱动上明确抛 `driver_not_support_container`，前端能看到可读提示；
+- 容器工具不再对任何驱动暴露（有测试锁定，防止再次出现在不支持的驱动上）。
+
+恢复路径：把 Docker 执行接成 Pi 的工具（受控工具模式），并补 CPU/内存/pids/网络限制。
+在那之前，容器相关 API 会明确报错，不会静默失效。
+
 ## 已知限制与未决项
 
 | 项 | 现状 | 归属 |
@@ -116,7 +158,9 @@ OpenAI function schema，Node 里不再出现任何业务工具名；结束类�
 | `Pi-only` 部署 | 仍被调度闸门拦住（看 `llm_providers`）；候选方案 B 见 step4_contract §12 | 待产品决策 |
 | 模型不调工具 | 无纠正机制（宿主有 `hint_prompt` 重试），落到 NEEDS_RECONCILIATION | PR-004 后续 |
 | 对话写入 history | 仅 `send_chat_msg` 的发言落房间消息，LLM 对话不入 `agent_history` | PR-004 后续 |
-| Session / 租约 / 幂等落库 | 全在内存，重启需人工核查，不自动重放 | PR-007 |
+| 租约 / 工具幂等落库 | 全在内存，重启需人工核查，不自动重放（Session 已持久化） | PR-007 |
+| 容器执行 | 随 TSP 驱动删除而不可用，待接入 Pi 工具 | 后续工单 |
+| 事件落库 | 运行时内存，未推 WebSocket | PR-004 剩余 |
 
 ## 对正式工单的影响
 

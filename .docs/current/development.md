@@ -106,6 +106,14 @@ python3 tauri/scripts/build_desktop.py [--arch arm64|x86_64] [--action ...]
 - 停机由 `backend_main` 在 `agentService.shutdown()` 之后触发，先关 stdin 再兜底强杀
 - 未启用时 `get_endpoint()` 返回 `None`；此时使用 `pi` 驱动的 Agent 启动即报错，不会静默降级
 
+会话与驱动：
+
+- 会话由 Pi `SessionManager` 持久化（JSONL，`STORAGE_ROOT/data/pi-sessions/sessions/<agent_id>/`），
+  `agent_id → 会话文件` 的映射在同目录的 `sessions.index.json`。删掉映射等于让所有 Agent 失忆。
+- 本版本只有 `pi` 一个驱动；存量 Agent 由迁移 `0022` 归一。传历史驱动名（native / tsp / claude_sdk）
+  会在创建驱动时直接报错。
+- 容器执行当前不可用（原本由 TSP 驱动承载），`enter_container` 会明确报错。
+
 自检：
 
 ```bash
