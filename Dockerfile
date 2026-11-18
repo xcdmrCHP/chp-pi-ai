@@ -31,7 +31,36 @@ COPY frontend/ ./
 RUN npm run build
 
 # ============================================
-# Stage 2: 最终镜像
+# Stage 2: 构建 Pi Runtime（Node sidecar）
+# ============================================
+# 用 Node 22 构建：Pi SDK 要求 >= 22.19，不能用前端阶段的 Node 20。
+# 基础镜像与最终镜像同为 Ubuntu 24.04：这样复制的 node 二进制与服务端 C 库一致，
+# 避免 glibc 版本不匹配导致运行时才报错（node:22-bookworm 是 Debian 基础）。
+FROM ubuntu:24.04 AS pi-runtime-builder
+
+RUN apt-get update && apt-get install -y \
+    curl \
+    ca-certificates \
+    && curl -fsSL https://deb.nodesource.com/setup_22.x | bash - \
+    && apt-get install -y nodejs \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /build/pi-runtime
+
+# 先只复制清单，命中依赖层缓存
+COPY pi-runtime/package.json pi-runtime/package-lock.json* ./
+# 构建需要 typescript（devDependency），装全量后再裁剪，避免 npx 额外解析问题
+RUN npm ci --ignore-scripts
+
+COPY pi-runtime/tsconfig.json ./
+COPY pi-runtime/src/ ./src/
+RUN npm run build \
+    # 裁掉构建依赖：最终镜像只需要能跑 dist/server.js 的生产依赖
+    && npm prune --omit=dev \
+    && test -f dist/server.js
+
+# ============================================
+# Stage 3: 最终镜像
 # ============================================
 FROM ubuntu:24.04
 
@@ -106,6 +135,15 @@ COPY requirements.txt ${CHP_PI_AI_HOME}/requirements.txt
 
 # 复制前端构建产物
 COPY --from=frontend-builder /build/frontend/dist ${CHP_PI_AI_HOME}/assets/frontend
+
+# Pi Runtime 产物：dist/ 与生产 node_modules（运行时由 Python 以子进程拉起）
+COPY --from=pi-runtime-builder /usr/bin/node /opt/chp-pi-ai/runtime/bin/node
+COPY --from=pi-runtime-builder /build/pi-runtime/dist ${CHP_PI_AI_HOME}/pi-runtime/dist
+COPY --from=pi-runtime-builder /build/pi-runtime/node_modules ${CHP_PI_AI_HOME}/pi-runtime/node_modules
+COPY pi-runtime/package.json ${CHP_PI_AI_HOME}/pi-runtime/package.json
+
+# 显式指向镜像内置的 Node，避免依赖 PATH 里可能存在的其它版本
+ENV CHP_PI_AI_NODE_BIN=/opt/chp-pi-ai/runtime/bin/node
 
 # 创建 Python 虚拟环境并安装依赖
 RUN python3 -m venv .venv \

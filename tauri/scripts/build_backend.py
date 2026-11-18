@@ -52,11 +52,65 @@ def _backend_executable() -> str:
     return os.path.join(TARGET_DIR, f"chp-pi-ai-backend{suffix}")
 
 
+def _pi_runtime_source_dir() -> str:
+    """返回仓库内 pi-runtime 产物目录。"""
+    return os.path.join(REPO_ROOT, "pi-runtime")
+
+
+def _verify_pi_runtime_artifacts() -> None:
+    """校验 Pi Runtime 产物存在，缺失即失败。
+
+    必须在打包前失败：带一个缺 dist 或 node_modules 的目录进安装包，
+    用户要到首次启用 Pi 时才会遇到错误，届时已无法从界面自救。
+    """
+    runtime_dir = _pi_runtime_source_dir()
+    entry = os.path.join(runtime_dir, "dist", "server.js")
+    modules = os.path.join(runtime_dir, "node_modules")
+    if not os.path.isfile(entry):
+        raise SystemExit(
+            f"❌ 缺少 Pi Runtime 入口: {entry}\n"
+            "   请先执行: cd pi-runtime && npm install && npm run build"
+        )
+    if not os.path.isdir(modules):
+        raise SystemExit(
+            f"❌ 缺少 Pi Runtime 依赖: {modules}\n"
+            "   请先执行: cd pi-runtime && npm install"
+        )
+
+
+def _copy_pi_runtime_node() -> None:
+    """把目标架构的 Node 二进制放进后端产物。
+
+    桌面包不能假设用户机器上的 Node 满足 >= 22.19，所以随包分发；
+    位置与 `appPaths.get_pi_runtime_node_binary()` 的打包分支一致。
+    """
+    source = os.environ.get("CHP_PI_AI_BUNDLED_NODE", "").strip()
+    if not source:
+        source = shutil.which("node") or ""
+    if not source or not os.path.isfile(source):
+        raise SystemExit(
+            "❌ 找不到可随包分发的 Node 二进制。请安装 Node >= 22.19，"
+            "或用 CHP_PI_AI_BUNDLED_NODE 指向具体文件。"
+        )
+
+    target_dir = os.path.join(TARGET_DIR, "pi-runtime", "bin")
+    os.makedirs(target_dir, exist_ok=True)
+    target = os.path.join(target_dir, "node")
+    shutil.copy2(source, target)
+    os.chmod(target, 0o755)
+    print(f"✅ 已随包复制 Node: {target}")
+
+
 def build_backend(python: str, arch: str) -> None:
     # build_desktop.py 已构建过时由 Tauri 的 beforeBuildCommand 跳过，避免重复打包
     if os.environ.get("CHP_PI_AI_SKIP_BACKEND_BUILD") == "1" and os.path.isfile(_backend_executable()):
+        # 跳过构建也必须校验 Pi Runtime 产物：复用旧目录时最容易漏掉新加的运行时。
+        _verify_pi_runtime_artifacts()
         print(f"⏭️  跳过后端构建（已存在）: {_backend_executable()}")
+        _copy_pi_runtime_node()
         return
+
+    _verify_pi_runtime_artifacts()
 
     env = dict(os.environ)
     env["TARGET_ARCH"] = arch
@@ -73,6 +127,7 @@ def build_backend(python: str, arch: str) -> None:
         shutil.rmtree(TARGET_DIR)
     os.makedirs(os.path.dirname(TARGET_DIR), exist_ok=True)
     shutil.copytree(DIST_BACKEND, TARGET_DIR, symlinks=True)
+    _copy_pi_runtime_node()
 
     print(f"✅ 后端已就绪: {TARGET_DIR}")
 

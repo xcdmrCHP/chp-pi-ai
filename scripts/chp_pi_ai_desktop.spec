@@ -36,6 +36,11 @@ a = Analysis(
     binaries=[],
     datas=[
         (os.path.join(REPO_ROOT, "assets"), "assets"),
+        # Pi Runtime 产物随包分发：dist/ + 生产依赖 + 目标架构的 Node 二进制。
+        # 只带 dist 不带 node_modules 会在启动时报"找不到模块"，因此一并收集。
+        (os.path.join(REPO_ROOT, "pi-runtime", "dist"), "pi-runtime/dist"),
+        (os.path.join(REPO_ROOT, "pi-runtime", "node_modules"), "pi-runtime/node_modules"),
+        (os.path.join(REPO_ROOT, "pi-runtime", "package.json"), "pi-runtime"),
         (os.path.join(REPO_ROOT, "src", "service", "agentService", "templates"), "service/agentService/templates"),
         (LITELLM_PATH, "litellm"),
     ],

@@ -44,11 +44,22 @@ jobs:
     - name: Set up Node.js
       uses: actions/setup-node@v6
       with:
-        node-version: '20'
+        # 22 是 Pi Runtime 的硬性要求（SDK engines >= 22.19）；前端构建同样兼容 22。
+        node-version: '22'
         cache: 'npm'
         cache-dependency-path: |
           frontend/package-lock.json
           tauri/package-lock.json
+          pi-runtime/package-lock.json
+
+    # Pi Runtime 必须先构建：后端打包会把它随包带走，缺产物应在这里失败而不是发布后才发现
+    - name: Build Pi Runtime
+      run: |
+        cd pi-runtime
+        npm ci
+        npm run build
+        test -f dist/server.js
+        node --version
 
     # Rust 目标由输入指定；x86_64 在 arm64 runner 上交叉编译
     - name: Set up Rust
