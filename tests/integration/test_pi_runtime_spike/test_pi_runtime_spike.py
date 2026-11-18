@@ -75,13 +75,18 @@ class _FakeHost:
         self.tool_registry = type("Registry", (), {})()
 
 
-def _start_runtime(port: int) -> subprocess.Popen[bytes]:
-    """拉起 Node 运行时；stdin 由测试持有，用于验证 EOF 退出语义。"""
+def _start_runtime(port: int, data_dir: Path) -> subprocess.Popen[bytes]:
+    """拉起 Node 运行时；stdin 由测试持有，用于验证 EOF 退出语义。
+
+    `data_dir` 必须给：运行时会拒绝在无数据目录的情况下启动，
+    以免把会话索引与凭据写进工作区（真实踩到过）。
+    """
     env = {
         **os.environ,
         "CHP_PI_AI_RUNTIME_PORT": str(port),
         "CHP_PI_AI_RUNTIME_TOKEN": INTERNAL_TOKEN,
         "CHP_PI_AI_RUNTIME_MODEL_MODE": "fake",
+        "CHP_PI_AI_RUNTIME_DATA_DIR": str(data_dir),
     }
     return subprocess.Popen(  # noqa: S603 - 参数固定，无 shell
         ["node", str(DIST_ENTRY)],
@@ -192,7 +197,7 @@ async def test_pi_driver_end_to_end(tmp_path: Path) -> None:
     api_port = _free_port()
     recorded: list[dict[str, Any]] = []
 
-    runtime = _start_runtime(runtime_port)
+    runtime = _start_runtime(runtime_port, tmp_path / "pi-data")
     server, bridge, patchers = await _start_internal_api(api_port, recorded)
     try:
         await _wait_ready(runtime)
