@@ -192,8 +192,17 @@ Pi 显式覆写为 `False`。取值理由：加急消息目前只写进 host 侧
 
 关键约束：
 
-- **同一 Agent 复用同一会话**（`session_mode=project`），保证跨轮记忆连续；
-  `session_mode=task` 另开新会话，用于需要隔离的任务。
+- **复用键是 `(agent_id, scope_key)`，不是 `agent_id`**。同一 Agent 现在可能同时持有
+  房间会话与任务会话，只按 agent 做键会让两者互相顶掉。
+- **`session_mode` 默认必须是 `project`**。默认 `task` 会让每次进程启动都新建会话，
+  表现为"重启后 Agent 失忆"——实测时 18 个 session、3 个 Agent 各 6 个、全部 `task`，
+  而跨轮还记得只是因为 Python 侧有内存缓存。
+- **复用判定不检查文件是否落盘**：Pi 的 `SessionManager` 在首次写入 entry 前不创建 JSONL，
+  新建会话天然"文件不存在"。按文件存在性判断会把每个新会话当成失效，导致每次请求都重建。
+- 第一阶段作用域：
+  - `ROOM_MESSAGE` → `project` + 空 scope（按 Agent，保持跨房间连续）
+  - `TODO_TASK` → `task` + `task:<agent_task_id>`（任务级隔离，重试复用同一会话）
+  第二阶段才把房间轮次切到 `room:<room_key>`。
 - 一个会话文件不允许被两个 run 并发写入（顺序与工具结果会交错）。
 - 自动压缩与手动 `/compact` 都由会话层负责，Python 不再重复实现 Pi 路径的压缩。
 - **关闭内置工具与资源加载**：`noTools: "builtin"` + `resources {noExtensions, noSkills,
@@ -210,7 +219,12 @@ Pi 显式覆写为 `False`。取值理由：加急消息目前只写进 host 侧
 |------|------|
 | 同一 session 连续两轮 | 第二轮正确回答第一轮告知的口令 |
 | Node 重启后继续 | 用同一 `session_ref` 恢复，仍能答出重启前的内容 |
+| **后端重启后按 Agent 复用** | 会话数保持 1 不变，Agent 仍答出重启前告知的代号 |
 | 完整业务链路 | 控制房发消息 → Pi 发言落房间 → `SUCCEEDED` |
+
+> 注意前两行只证明"按 session_ref 恢复"这条能力。真实链路的复用靠
+> `agent → session` 映射，那一层曾因默认 `session_mode=task` 而失效：探针显式复用
+> `session_ref`，恰好绕过了有问题的部分。后来的"后端重启"两行才是对真实链路的验证。
 
 ## 10.2 驱动收敛为 Pi-only（已落地）
 
