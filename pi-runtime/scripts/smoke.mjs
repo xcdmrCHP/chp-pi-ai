@@ -9,11 +9,16 @@
 import { createServer } from "node:http";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
 const RUNTIME_PORT = 8791;
 const BACKEND_PORT = 8792;
 const TOKEN = "smoke-internal-token";
+// 运行时要求显式数据目录：写临时目录，避免把会话索引/凭据落到仓库里。
+const DATA_DIR = mkdtempSync(join(tmpdir(), "pi-runtime-smoke-"));
 
 /** 假后端：提供工具清单 + 记录工具调用并回执 ok。 */
 function startFakeBackend() {
@@ -89,6 +94,7 @@ async function main() {
       CHP_PI_AI_RUNTIME_PORT: String(RUNTIME_PORT),
       CHP_PI_AI_RUNTIME_TOKEN: TOKEN,
       CHP_PI_AI_RUNTIME_MODEL_MODE: "fake",
+      CHP_PI_AI_RUNTIME_DATA_DIR: DATA_DIR,
     },
     stdio: ["pipe", "pipe", "inherit"],
   });

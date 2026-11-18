@@ -114,6 +114,10 @@ Pi 显式覆写为 `False`。取值理由：加急消息目前只写进 host 侧
 - token 每次启动随机生成，只经环境变量传给子进程，不落盘、不下发前端。
 - 就绪判据是 stdout 的 `[PI-RUNTIME] READY` 行；进程提前退出与"还没启动完"必须区分开。
 - 停机顺序：先 `agentService.shutdown()`（关 driver 的 HTTP 客户端）→ 再 `piRuntimeService.shutdown()`。
+- **数据目录必填**（`CHP_PI_AI_RUNTIME_DATA_DIR`）：会话索引、`auth.json`、`models-store.json`
+  都写在这里。留空时 SDK 与登记表会回落到进程 cwd —— 实测把 `auth.json`（含密钥）和
+  `sessions.index.json` 写进了仓库目录，随后出现在 `git status` 里。现在缺该变量直接拒绝启动，
+  且相关路径已加入 `.gitignore` 作为第二道防线。
 
 已落地：`src/service/piRuntimeService.py`、`src/appPaths.py` 的路径解析、`backend_main` 的启停编排。
 

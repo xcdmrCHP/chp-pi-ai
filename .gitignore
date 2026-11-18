@@ -51,3 +51,9 @@ tauri/src-tauri/gen/schemas/
 # Pi Runtime（Node sidecar）依赖与编译产物
 pi-runtime/node_modules/
 pi-runtime/dist/
+
+# Pi Runtime 运行时产物（含凭据与模型缓存，绝不能提交）
+pi-runtime/auth.json
+pi-runtime/models-store.json
+pi-runtime/sessions.index.json
+pi-runtime/sessions/

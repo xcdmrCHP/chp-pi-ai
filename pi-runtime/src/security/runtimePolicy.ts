@@ -64,6 +64,14 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): RuntimeConfig 
 
   const modelMode = (env.CHP_PI_AI_RUNTIME_MODEL_MODE ?? "fake") === "real" ? "real" : "fake";
 
+  const dataDir = env.CHP_PI_AI_RUNTIME_DATA_DIR ?? "";
+  // 任何模式都要求数据目录：会话索引、凭据与模型缓存都写在这里。
+  // 留空时 SDK/登记表会回落到进程 cwd —— 实测就把 auth.json 与 sessions.index.json
+  // 写进了仓库目录，一个是密钥、一个是会话索引，都不该出现在工作区里。
+  if (!dataDir) {
+    throw new Error("必须设置 CHP_PI_AI_RUNTIME_DATA_DIR（会话索引、凭据与模型缓存写入该目录）");
+  }
+
   return {
     port,
     host,
@@ -77,7 +85,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): RuntimeConfig 
     api: env.CHP_PI_AI_RUNTIME_API ?? "openai-completions",
     modelsFile: env.CHP_PI_AI_RUNTIME_MODELS_FILE ?? "",
     modelRef: env.CHP_PI_AI_RUNTIME_MODEL_REF ?? "",
-    dataDir: env.CHP_PI_AI_RUNTIME_DATA_DIR ?? "",
+    dataDir,
   };
 }
 

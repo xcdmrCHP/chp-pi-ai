@@ -7,6 +7,7 @@
  */
 
 import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { homedir } from "node:os";
 import { createModels, createProvider, type JsonObject, type Model, type MutableModels } from "@earendil-works/pi-ai";
 import { openAICompletionsApi } from "@earendil-works/pi-ai/api/openai-completions.lazy";
@@ -134,10 +135,15 @@ function loadCustomProvider(config: RuntimeConfig): CustomProviderConfig | undef
  * 这里显式注册而不是依赖默认的 `~/.pi/agent/models.json` 自动加载，
  * 是为了让"用哪个端点、哪把密钥"只由本进程的配置决定。
  */
-async function buildModelRuntime(custom: CustomProviderConfig): Promise<ModelRuntime> {
+async function buildModelRuntime(custom: CustomProviderConfig, dataDir: string): Promise<ModelRuntime> {
   const runtime = await ModelRuntime.create({
     // 不自动读用户目录的模型清单与凭据：配置来源必须单一，否则排查时说不清用了哪份。
     modelsPath: null,
+    // 凭据与模型缓存必须落在运行时的数据目录。
+    // 用默认值时 SDK 会写到 `getAgentDir()`，实测落进了进程 cwd（仓库目录），
+    // 等于把 API key 写进工作区 —— 一不小心就会被提交。
+    authPath: join(dataDir, "auth.json"),
+    modelsStorePath: join(dataDir, "models-store.json"),
     refreshOnCreate: false,
   });
   runtime.registerProvider(custom.providerId, {
@@ -225,7 +231,7 @@ export async function resolveModel(config: RuntimeConfig): Promise<ResolvedModel
     if (!model) {
       throw new Error(`自定义 provider 装配失败: ${built.provider.id}/${built.modelId}`);
     }
-    const modelRuntime = await buildModelRuntime(custom);
+    const modelRuntime = await buildModelRuntime(custom, config.dataDir);
     return { models, model, modelRuntime, ref: `${built.provider.id}/${built.modelId}` };
   }
 
