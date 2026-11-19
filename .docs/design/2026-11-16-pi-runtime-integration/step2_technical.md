@@ -252,7 +252,8 @@ P0.5 细化：`task_runs` 是一次实际 Pi 调用的运行记录，`task_attem
 连续的现有行为；`TODO_TASK` 用 `(team_id, agent_id, 'task', agent_task_id)`，跨同一任务
 的 job/attempt 复用。**不得**把所有 `schedule_jobs` 当成独立任务来建 Session。
 任务缺失合法 `agent_task_id` 时拒绝任务级执行并报可核查错误，不能默默落入 Agent
-会话（当前驱动会回退到 Agent 会话，实施 P0.5 时必须改）。同一 Agent 同时仅一个
+会话。驱动侧已改为直接报错（`pi_task_scope_missing`，有单测），不再是回退。
+同一 Agent 同时仅一个
 独立 Run；不同 Agent 可以并行，`steer` 只属于当前 Run，不能抢一个新执行位。
 **阶段一的跨房间共享上下文是当前兼容行为，不是房间隐私隔离承诺**；敏感信息
 不得仅因房间不同就认为已隔离，阶段二完成后才具备会话层房间隔离。
@@ -305,11 +306,17 @@ P0.5 细化：`task_runs` 是一次实际 Pi 调用的运行记录，`task_attem
    只释放已确认无活动执行者的租约，对未知副作用保留待核查。人工取消独立记录
    `CANCELLED`，不计入失败阈值；对于已处理工具副作用仍须审计。
 
-当前 `piDriver._advance_attempt` 会在任意非成功结果后预先把 JSON 里的 `pi_attempt`
-加一，`JobConsumer` 仍会把异常记为 FAILED。接入账本时须把下一次尝试的分配移到
-**实际允许重试时**的事务中；迁移期保留旧 `pi_attempt` 作为既有 job 的读取回退，
-不能同时让 JSON 和新表各自独立推进。旧 job/会话只回填可验证的映射与状态，
-不能把缺少工具回执的历史 run 伪造为成功。
+`piDriver._advance_attempt` 原先在任意非成功结果后把 JSON 里的 `pi_attempt` 加一，
+现已收紧为**仅 `FAILED` 推进**（`CANCELLED` 与 `NEEDS_RECONCILIATION` 不推进，各有单测）。
+理由：代次的作用只是让下一次 `run_id` 变化以避开运行时幂等缓存；对待核查状态推进
+代次，等于把"可能已生效的外部操作"再执行一遍。
+
+仍未解决：`NEEDS_RECONCILIATION` 的 job 目前被记成 `FAILED`，而 `FAILED` 属于
+`get_first_unfinished_job` 的可认领集合，下一次触发仍会重新消费它。保持代次不变使
+重放只会命中缓存、不会重复副作用，但表现为"卡住且反复失败"。账本落地时须给待核查
+一个**不可自动认领**的独立状态，并把"人工确认后显式重跑"做成显式代次推进。
+迁移期保留旧 `pi_attempt` 作为既有 job 的读取回退，不能让 JSON 与新表各自推进。
+旧 job/会话只回填可验证的映射与状态，不能把缺少工具回执的历史 run 伪造为成功。
 
 ### 11.4 失败分类、换代与第二阶段房间隔离
 
