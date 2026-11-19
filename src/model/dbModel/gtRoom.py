@@ -18,6 +18,13 @@ class GtRoom(DbModelBase):
     biz_id: str | None = peewee.CharField(null=True)  # 业务标识，如 "DEPT:123"
     tags: list[str] = JsonField(default=list)  # 标签列表
     i18n: dict = JsonField(default=dict)  # 多语言数据，含 display_name/initial_topic
+    # 房间的不可变身份标识（迁移 0023）：创建时生成，此后**永不修改、永不复用**。
+    #
+    # 为什么需要它：`room_key`（`name@team`）会随房间/团队/部门改名而变；更糟的是
+    # "删掉房间再建一个同名的"会让 key 完全相同，以 key 为作用域的 Pi 会话会被新房间
+    # 静默继承（串台且无任何报错）。自增 id 虽不复用，但只在单个 db 文件内稳定。
+    # 可空：存量行由迁移回填，preset 导入等路径可能暂时没带，读取时要容忍 NULL。
+    uuid: str | None = peewee.CharField(null=True)
 
     # API 响应时排除的字段（内部状态和时间戳）
     JSON_EXCLUDE = ["created_at", "updated_at", "agent_read_index", "speaker_index"]

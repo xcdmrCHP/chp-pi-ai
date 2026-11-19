@@ -379,6 +379,62 @@ class ScheduleJobStatus(EnhanceEnum):
     CANCELLED = auto()    # 被人工停止
 
 
+class PiSessionScopeType(EnhanceEnum):
+    """Pi 会话的业务作用域类型（迁移 0023）。
+
+    分三种而不是"一个 Agent 一个会话"：房间轮次与协作任务的上下文不应互相污染，
+    但 Agent 级作用域在第一阶段仍保留，使拆分前后的行为可以对照。
+    """
+    AGENT = auto()  # 第一阶段房间轮次复用：按 Agent 的长期会话
+    TASK  = auto()  # 任务级：同一任务的重试复用，不同任务隔离
+    ROOM  = auto()  # 第二阶段：按房间隔离（scope_id 存 rooms.uuid）
+
+
+class PiSessionStatus(EnhanceEnum):
+    """Pi 会话记录状态。
+
+    CANDIDATE 专给 fork 用：候选会话不得占用"同一作用域唯一 ACTIVE"的位置，
+    否则两个实验分支无法并存，也没法在不影响主线的前提下对比结果。
+    """
+    ACTIVE    = auto()  # 使用中；同一作用域只允许一条
+    CANDIDATE = auto()  # 实验分支，尚未提升
+    ARCHIVED  = auto()  # 已换代或被替换，保留供审计
+    CORRUPTED = auto()  # 会话文件缺失/损坏，禁用而不是静默重建
+
+
+class TaskAttemptStatus(EnhanceEnum):
+    """协作任务一次业务尝试的结论（与 Run 状态分开记）。"""
+    RUNNING              = auto()
+    SUCCEEDED            = auto()
+    FAILED               = auto()
+    CANCELLED            = auto()  # 用户主动叫停，不计入连续失败
+    NEEDS_RECONCILIATION = auto()  # 外部副作用未知，必须人工核查
+
+
+class TaskRunStatus(EnhanceEnum):
+    """一次 Pi 运行的结束状态；名字与运行时返回的 status 一一对应。"""
+    QUEUED               = auto()
+    CLAIMED              = auto()
+    RUNNING              = auto()
+    SETTLING             = auto()
+    SUCCEEDED            = auto()
+    FAILED               = auto()
+    CANCELLED            = auto()
+    NEEDS_RECONCILIATION = auto()
+
+
+class EffectStatus(EnhanceEnum):
+    """工具/任务副作用的落库状态。
+
+    UNKNOWN 是独立状态而不是"失败"：超时后可能已经生效，当成失败重试就会重复
+    执行外部动作（重复发消息、重复部署）。它必须阻塞自动重试。
+    """
+    PENDING   = auto()  # 意图已落库，尚未执行完
+    SUCCEEDED = auto()
+    FAILED    = auto()  # 确认失败且未生效
+    UNKNOWN   = auto()  # 结果不可确认，需人工核对
+
+
 class TurnStepResult(EnhanceEnum):
     """Turn 内部单步推进结果枚举。"""
     TURN_DONE = auto()                      # finish 类工具执行成功，turn 结束

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import uuid
+
 from typing import Sequence
 
 from peewee import SQL
@@ -96,6 +98,9 @@ async def save_room(room: GtRoom) -> GtRoom:
             biz_id=room.biz_id,
             tags=room.tags or [],
             i18n=room.i18n or {},
+            # 只在插入时生成一次：uuid 是房间身份，改名/改配置都不能动它。
+            # 更新分支刻意不带这个字段，避免把已有房间的标识意外覆盖。
+            uuid=room.uuid or str(uuid.uuid4()),
         ).aio_execute()
         saved = await get_room_by_id(room_id)
         assert saved is not None, f"room insert failed: team_id={room.team_id}, name={room.name}"

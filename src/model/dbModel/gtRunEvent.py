@@ -1,0 +1,36 @@
+from __future__ import annotations
+
+import datetime
+
+import peewee
+
+from .base import DbModelBase, JsonField
+
+
+class GtRunEvent(DbModelBase):
+    """一次运行的事件流记录（迁移 0023）。
+
+    原先事件只在运行时内存里：进程重启即丢失，Web 断线也无法补齐。落库之后才能
+    按 `(run_id, seq)` 做增量补齐。
+
+    两条纪律：
+
+    - `seq` 由运行时赋值且连续，接收方以 `(run_id, seq)` 幂等写入后才向前端广播，
+      否则前端看到的顺序与落库顺序可能不同。
+    - 事件是**事实记录，不是完成信号**。`SUCCEEDED` 仍须由业务侧的 `finish_action`
+      回执决定；把"事件里没报错"当成完成，会把模型放弃说话误判成成功。
+    """
+
+    run_id:       str                          = peewee.CharField()
+    seq:          int                          = peewee.IntegerField()
+    event_type:   str                          = peewee.CharField()
+    # 只存为审计与回放所需字段；敏感内容按日志脱敏口径处理，不整段透传前端。
+    payload_json: dict                         = JsonField(default=dict)
+    occurred_at:  datetime.datetime | None      = peewee.DateTimeField(null=True)
+
+    class Meta:
+        table_name = "run_events"
+        indexes = (
+            # 按游标取增量：`seq > after_seq` 顺序读。
+            (("run_id", "seq"), False),
+        )
