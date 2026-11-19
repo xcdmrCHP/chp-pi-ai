@@ -263,8 +263,23 @@ P0.5 细化：`task_runs` 是一次实际 Pi 调用的运行记录，`task_attem
 
 表结构已由 `assets/migrate/0023_pi_run_ledger.sql` 建立，模型在
 `src/model/dbModel/gt{PiSession,TaskAttempt,TaskRun,AgentRunLease,ToolInvocation,TaskEffect,RunEvent}.py`。
-**`0023` 只建表与加列，没有任何调用方**：账本写入、租约认领、工具回执迁移到 DB
-仍待实施，因此现在运行时行为与之前完全一致（幂等表仍在内存）。
+落地进度（分三步，避免一次改动同时动会话、调度与工具桥）：
+
+| 步骤 | 内容 | 状态 |
+|------|------|------|
+| 1 | `pi_sessions` 双写：运行时决定会话，Python 把结果同步进账本 | **已完成** |
+| 2 | 租约 + `task_runs`：`JobConsumer` 认领时在同一事务里落记录 | 未开始 |
+| 3 | 工具回执迁库：`piToolBridgeService` 内存表换 DB | 未开始 |
+
+因此当前运行时行为与之前一致的部分是：**幂等表与运行上下文仍在内存**，
+`task_runs` / `tool_invocations` / `run_events` / `agent_run_leases` 尚无写入方。
+新增的只有会话映射：`service/piSessionService.py` 在取会话时写 `pi_sessions`，
+写库失败只告警（双写阶段不该让数据库抖动升级成"Agent 不能工作"）。
+
+换代判定在这一步就已生效：同一作用域拿到不同的 `session_ref` 时，旧行归档、
+新行 `generation + 1` 并记 `parent_session_id`，**不覆盖**。实机验证过：删掉 Node 的
+`sessions.index.json` 模拟索引丢失后，账本出现 1 行 ARCHIVED + 1 行 ACTIVE（parent 指向旧行），
+日志给出 `会话换代` 告警。首次创建不算换代——把它也记成换代会把真正的换代淹没在噪音里。
 
 实现时确定的几处细节（与早期草案不同，均在迁移与模型注释里写明理由）：
 

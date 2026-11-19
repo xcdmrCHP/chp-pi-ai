@@ -23,7 +23,7 @@ from typing import Any
 from constants import AgentActivityStatus, AgentActivityType, OpenaiApiRole, ScheduleJobType
 from exception import TogoException
 from model.dbModel.gtScheduleJob import GtScheduleJob
-from service import agentActivityService, piToolBridgeService
+from service import agentActivityService, piSessionService, piToolBridgeService
 
 from .base import AgentDriver, AgentDriverConfig, AgentDriverHost, AgentTurnSetup
 from .piRuntimeClient import PiRuntimeClient, PiRunResult
@@ -186,9 +186,12 @@ class PiAgentDriver(AgentDriver):
         result: PiRunResult | None = None
         try:
             session_mode, scope_key = self._session_scope(job)
-            session_ref = await self._client.ensure_session(
+            # 经服务层取会话：它除了向运行时申请，还会把"该作用域当前用哪个会话"
+            # 同步进账本（迁移 0023 的 pi_sessions），使映射在重启/索引丢失后仍有据可查。
+            session_ref = await piSessionService.ensure_session(
+                self._client,
                 agent_id=self.host.gt_agent.id,
-                project_id=self._team_id,
+                team_id=self._team_id,
                 cwd=self.host.agent_workdir,
                 session_mode=session_mode,
                 scope_key=scope_key,

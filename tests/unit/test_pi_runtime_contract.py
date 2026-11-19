@@ -381,8 +381,10 @@ async def test_timeout_triggers_abort(monkeypatch: pytest.MonkeyPatch) -> None:
     aborted: list[tuple[str, str]] = []
 
     class _FakeClient:
-        async def ensure_session(self, **_kwargs):
-            return "pisess-x"
+        async def ensure_session_record(self, **_kwargs):
+            # 服务层取会话要的是完整记录（账本需要 session_file）；
+            # 只提供 ref 的旧替身会在这里暴露成 AttributeError。
+            return {"session_ref": "pisess-x", "session_file": "/x.jsonl", "cwd": "/w"}
 
         async def start_run(self, **_kwargs):
             return {"status": "accepted"}
@@ -451,8 +453,10 @@ async def test_settle_closes_host_active_turn(monkeypatch: pytest.MonkeyPatch) -
     )
 
     class _Client:
-        async def ensure_session(self, **_kwargs):
-            return "pisess-x"
+        async def ensure_session_record(self, **_kwargs):
+            # 服务层取会话要的是完整记录（账本需要 session_file）；
+            # 只提供 ref 的旧替身会在这里暴露成 AttributeError。
+            return {"session_ref": "pisess-x", "session_file": "/x.jsonl", "cwd": "/w"}
 
         async def start_run(self, **_kwargs):
             return {"status": "accepted"}
@@ -497,8 +501,10 @@ async def test_settle_closes_turn_even_on_failure(monkeypatch: pytest.MonkeyPatc
     )
 
     class _Client:
-        async def ensure_session(self, **_kwargs):
-            return "pisess-x"
+        async def ensure_session_record(self, **_kwargs):
+            # 服务层取会话要的是完整记录（账本需要 session_file）；
+            # 只提供 ref 的旧替身会在这里暴露成 AttributeError。
+            return {"session_ref": "pisess-x", "session_file": "/x.jsonl", "cwd": "/w"}
 
         async def start_run(self, **_kwargs):
             return {"status": "accepted"}

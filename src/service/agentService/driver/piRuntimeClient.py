@@ -75,6 +75,9 @@ class PiRuntimeClient:
         # 只用 agent_id 做键是不够的 —— 同一 Agent 现在可能同时有"房间会话"和
         # "任务会话"（第一阶段按此拆分），只按 agent 缓存会让两者互相顶掉。
         self._session_refs: dict[tuple[int, str], str] = {}
+        # 完整记录缓存（含 session_file）：账本要记文件路径，运行只要 ref。
+        # 两者必须同源，不能各发一份请求，否则同一 scope 可能拿到不同结果。
+        self._session_records: dict[tuple[int, str], dict[str, Any]] = {}
 
     async def __aenter__(self) -> "PiRuntimeClient":
         await self.start()
@@ -135,9 +138,28 @@ class PiRuntimeClient:
                 进程启动都新建会话，表现为"重启后 Agent 失忆"（实测踩到过）。
             scope_key: 任务级会话的业务作用域，如 ``task:123``。为空时只按 Agent 复用。
         """
+        record = await self.ensure_session_record(
+            agent_id=agent_id, project_id=project_id, cwd=cwd,
+            session_mode=session_mode, scope_key=scope_key,
+        )
+        return str(record["session_ref"])
+
+    async def ensure_session_record(
+        self,
+        agent_id: int,
+        project_id: int,
+        cwd: str,
+        session_mode: str = "project",
+        scope_key: str = "",
+    ) -> dict[str, Any]:
+        """取得会话的完整记录（含 `session_ref` 与 `session_file`）。
+
+        与 `ensure_session` 的差别仅在于返回什么：账本要记会话文件路径，而每次运行
+        只要一个 ref。让后者转发而不是各写一份请求，避免两处缓存不一致。
+        """
         cache_key = (agent_id, scope_key)
-        cached = self._session_refs.get(cache_key)
-        if cached:
+        cached = self._session_records.get(cache_key)
+        if cached is not None:
             return cached
         data = await self._request(
             "POST",
@@ -153,8 +175,15 @@ class PiRuntimeClient:
         session_ref = str(data.get("session_ref") or "")
         if not session_ref:
             raise PiRuntimeError("运行时未返回 session_ref")
+        record = {
+            "session_ref": session_ref,
+            # 回退为空串而不是 None：账本把它存成 TEXT NOT NULL。
+            "session_file": str(data.get("session_file") or ""),
+            "cwd": cwd,
+        }
+        self._session_records[cache_key] = record
         self._session_refs[cache_key] = session_ref
-        return session_ref
+        return record
 
     async def start_run(
         self,
