@@ -580,12 +580,64 @@ def test_todo_task_uses_task_scoped_session() -> None:
     assert driver._session_scope(retry) == ("task", "task:99")
 
 
-def test_task_without_id_falls_back_to_agent_scope() -> None:
-    """任务 job 缺 agent_task_id 时退回 Agent 级，而不是造一条无主的 task 会话。"""
+def test_task_without_id_is_rejected_instead_of_falling_back() -> None:
+    """任务 job 缺 agent_task_id 时必须拒绝。
+
+    回退到 Agent 会话看起来"更宽容"，代价是把任务上下文写进房间对话，并把本该
+    任务级的执行悄悄降级成一次普通发言 —— 两个后果都比直接报错严重。
+    """
+    import pytest
+
     from constants import ScheduleJobType
+    from exception import TogoException
+    from service.agentService.driver.piDriver import ERROR_PI_TASK_SCOPE_MISSING
 
     driver = _make_driver([])
     job = _make_job()
     job.task_data = {}
     job.job_type = ScheduleJobType.TODO_TASK
-    assert driver._session_scope(job) == ("project", "")
+
+    with pytest.raises(TogoException) as caught:
+        driver._session_scope(job)
+    assert caught.value.error_code == ERROR_PI_TASK_SCOPE_MISSING
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("status", "should_advance"),
+    [
+        # 运行抛错：需要一次真正的新运行，代次必须推进，否则重试命中幂等缓存。
+        ("FAILED", True),
+        # 用户主动叫停：job 不会再被认领，推进代次只会把它记成一次失败尝试。
+        ("CANCELLED", False),
+        # 外部副作用不可确认：推进代次会真的再执行一遍可能已生效的操作，
+        # 保持代次则重试只会拿到同一个"待核查"结论（卡住但安全）。
+        ("NEEDS_RECONCILIATION", False),
+    ],
+)
+async def test_settle_advances_attempt_only_for_retryable_failures(
+    status: str, should_advance: bool, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """只有可重试的失败才推进执行代次。
+
+    代次的作用是让下一次 run_id 变化，从而避开运行时的幂等缓存。把它当成
+    "出错了就 +1"会带来两个后果：取消被记成失败尝试；待核查状态下重复执行
+    可能已经生效的外部副作用。后者无法用日志补救。
+    """
+    from exception import TogoException
+    from service.agentService.driver.piRuntimeClient import PiRunResult
+
+    driver = _make_driver([])
+    advanced: list[object] = []
+
+    async def fake_advance(job: object) -> None:
+        advanced.append(job)
+
+    monkeypatch.setattr(driver, "_advance_attempt", fake_advance)
+    # 活动记录由文件级 autouse fixture 顶替，这里不再手工调用。
+
+    result = PiRunResult(run_id="job-11-a1", status=status, business_completed=False, error="x")
+    with pytest.raises(TogoException):
+        await driver._settle(_make_job(), result)
+
+    assert bool(advanced) is should_advance

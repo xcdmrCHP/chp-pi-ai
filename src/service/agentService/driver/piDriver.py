@@ -47,6 +47,9 @@ _TOOL_ACTION_CONTRACT = (
 # 未拿到业务完成信号时的错误码；上层据此区分"运行失败"与"需要人工核查"。
 ERROR_PI_RUN_FAILED = "pi_run_failed"
 ERROR_PI_RUN_NEEDS_RECONCILIATION = "pi_run_needs_reconciliation"
+#: 任务级运行缺少可归属的 agent_task_id。单独成码，便于运维区分"数据/配置缺陷"
+#: 与"模型执行失败"：前者不该消耗 token，也不该被当成一次失败的尝试。
+ERROR_PI_TASK_SCOPE_MISSING = "pi_task_scope_missing"
 
 
 class PiAgentDriver(AgentDriver):
@@ -258,15 +261,24 @@ class PiAgentDriver(AgentDriver):
         if result.succeeded:
             return
 
-        # 失败即递增 attempt 并落库：不递增的话重试会复用同一个 run_id，
-        # 运行时按幂等返回上次的结果（已实测到"两次执行、结果完全相同"），
-        # 等于永远不重试。递增后重试才是一次真正的新运行。
-        await self._advance_attempt(job)
+        # 只有"确实要再跑一次"的失败才推进代次。
+        #
+        # 代次的唯一作用是让下一次 run_id 变化，从而不命中运行时的幂等缓存。
+        # 因此不能对所有非成功结果一律递增：
+        # - CANCELLED 是用户主动叫停，job 也不会再被认领，递增只会把它记成一次失败尝试；
+        # - NEEDS_RECONCILIATION 表示外部副作用不可确认，此时**重放比不动更危险**：
+        #   代次不变时后续触发会命中缓存拿到同样的"待核查"结论（安全但卡住），
+        #   递增则会真的再执行一遍可能已经生效的操作。卡住可以人工处理，重复副作用不行。
+        # "人工确认后显式重跑"要等账本提供独立状态与显式代次推进，不在此处提前放行。
+        if result.status == "FAILED":
+            await self._advance_attempt(job)
 
         if result.status == "NEEDS_RECONCILIATION":
             # 不可确认外部副作用时不得静默重试：交由上层标记失败并等待人工处理。
+            # 代次保持不变，因此重复触发只会拿到同一个结论，不会重复执行副作用。
             raise TogoException(
-                f"Pi 运行结束但未收到业务完成信号，需要人工核查: run_id={result.run_id}",
+                f"Pi 运行结束但未收到业务完成信号，需要人工核查（外部副作用是否已生效）: "
+                f"run_id={result.run_id}；确认无副作用后再显式重跑",
                 ERROR_PI_RUN_NEEDS_RECONCILIATION,
             )
         raise TogoException(
@@ -347,10 +359,20 @@ class PiAgentDriver(AgentDriver):
 
         区分这两者的意义：都叫 job，但一个是一次发言、一个是独立目标；
         不区分就会因为"复用"而让任务上下文漏进房间对话，或反过来。
+
+        任务 job 缺 `agent_task_id` 属于数据/配置缺陷：既归不到某个任务，也无法
+        与房间会话区分。这里抛错而不是回退到 Agent 会话 —— 回退会把任务上下文
+        写进房间对话，并让本该任务级的执行悄悄退化成一次普通发言。
         """
         task_data = job.task_data or {}
-        if job.job_type == ScheduleJobType.TODO_TASK and task_data.get("agent_task_id"):
-            return "task", f"task:{task_data['agent_task_id']}"
+        if job.job_type == ScheduleJobType.TODO_TASK:
+            agent_task_id = task_data.get("agent_task_id")
+            if not agent_task_id:
+                raise TogoException(
+                    f"任务级运行缺少 agent_task_id，无法确定会话作用域: job_id={job.id}",
+                    ERROR_PI_TASK_SCOPE_MISSING,
+                )
+            return "task", f"task:{agent_task_id}"
         if job.job_type == ScheduleJobType.ROOM_MESSAGE and task_data.get("room_id"):
             # 第一阶段仍按 Agent 复用；第二阶段改为 f"room:{room_key}"。
             return "project", ""
