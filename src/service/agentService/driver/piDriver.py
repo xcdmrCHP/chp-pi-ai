@@ -251,8 +251,9 @@ class PiAgentDriver(AgentDriver):
             raise
         finally:
             self._active_run_id = None
-            # 无论成功失败都清理：残留上下文会让后续 run 复用过期租约。
-            piToolBridgeService.forget_run(run_id)
+            # 无论成功失败都收尾：残留上下文会让后续 run 复用过期租约；
+            # 未拿到回执的工具调用在这里被标成 UNKNOWN（不是失败，也不代表已生效）。
+            await piToolBridgeService.finalize_run(run_id)
 
         self.last_run_result = result
         try:

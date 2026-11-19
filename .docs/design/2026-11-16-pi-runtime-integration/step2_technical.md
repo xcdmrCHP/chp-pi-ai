@@ -269,10 +269,12 @@ P0.5 细化：`task_runs` 是一次实际 Pi 调用的运行记录，`task_attem
 |------|------|------|
 | 1 | `pi_sessions` 双写：运行时决定会话，Python 把结果同步进账本 | **已完成** |
 | 2 | 租约 + `task_runs`：认领时在同一事务里落记录，并加待核查闸门 | **已完成** |
-| 3 | 工具回执迁库：`piToolBridgeService` 内存表换 DB | 未开始 |
+| 3 | 工具回执迁库：`piToolBridgeService` 内存表换 DB | **已完成** |
 
-因此 `tool_invocations` / `run_events` / `task_effects` 仍无写入方，工具幂等表与运行
-上下文仍在内存。已接线的部分是 `pi_sessions`、`agent_run_leases`、`task_runs`。
+已接线：`pi_sessions`、`agent_run_leases`、`task_runs`、`tool_invocations`。
+仍未接线：`run_events`（事件仍只在运行时内存）、`task_effects`（任务级副作用账本
+尚无写入方）。工具调用的**运行上下文**（run → agent/房间/租约）仍在进程内存，
+重启后未结算的调用只能靠 `tool_invocations` 的状态判断，因此需要人工核查。
 
 第 2 步的两处实现在驱动层而不是 `JobConsumer`，理由与后果都要记明：
 
@@ -282,6 +284,19 @@ P0.5 细化：`task_runs` 是一次实际 Pi 调用的运行记录，`task_attem
 - 认领返回三种结论：`claimed` / `busy` / `ledger_error`。`busy` 必须**跳过执行并报错**
   （否则两个进程会同时产生副作用，租约形同虚设）；`ledger_error` 继续执行
   （没有证据表明别人在跑，双写阶段不该让数据库抖动停掉所有 Agent）。
+
+工具回执采用两级幂等：先查进程内缓存（快），再查账本（跨进程/重启可靠）。
+账本结论分四种——`started` 执行、`duplicate` 返回旧结果、`conflict`（同 id 换参数）拒绝、
+`unresolved` 拒绝。`unresolved` 覆盖 `PENDING` / `UNKNOWN` / `FAILED` 三态：后两者
+无法区分"已生效"与"确定失败"，当成可重试就是重复副作用的来源。
+
+`finish` 只在 `PENDING` 上回写终态，`UNKNOWN` 不会被随后到达的成功覆盖——否则账本会
+声称"确认成功"，而实际可能执行了两次。运行结束时 `finalize_run` 把仍为 `PENDING`
+的调用标成 `UNKNOWN` 并记 warning。
+
+效果键（`effect_key`）只给"做了就留下痕迹"的工具计算（发消息、容器命令、写文件），
+且**只记录不拦截**：两条内容相同的消息可能是合法的，是否构成同一动作需要业务判断，
+留给任务级账本与人工核查。
 
 待核查闸门按设计用账本反查，未改动 `schedule_jobs` 状态机：认领前查该 job 最近一次
 run，若为 `NEEDS_RECONCILIATION` 则拒绝并给出可操作提示。实机验证过——把一个已

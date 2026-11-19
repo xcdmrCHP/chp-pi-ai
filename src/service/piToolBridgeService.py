@@ -24,7 +24,8 @@ import logging
 from dataclasses import dataclass, field
 from typing import Any
 
-from constants import ScheduleJobType
+from constants import EffectStatus, ScheduleJobType
+from dal.db import gtToolInvocationManager
 from model.dbModel.gtScheduleJob import GtScheduleJob
 from service import containerExecService, funcToolService, roomService
 from service.roomService import ToolCallContext
@@ -102,8 +103,27 @@ def register_run(
 
 
 def forget_run(run_id: str) -> None:
-    """运行结束后清理上下文。"""
+    """运行结束后清理进程内上下文。"""
     _runs.pop(run_id, None)
+
+
+async def finalize_run(run_id: str) -> int:
+    """运行收尾：把仍未结算的工具调用标成 UNKNOWN，再清上下文。
+
+    为什么必须有这一步：运行结束时若有工具调用既没拿到回执、也没抛错（进程被杀、
+    等待超时），账本会停在 PENDING。PENDING 与 UNKNOWN 在后续判断里必须区分开 ——
+    前者可能还在执行，后者是"执行过但结果不可知"，两者都不能当作成功或失败重放，
+    但 UNKNOWN 才是事实描述。返回被标记的条数，便于日志核对。
+    """
+    marked = 0
+    try:
+        marked = await gtToolInvocationManager.mark_run_unknown(run_id)
+    except Exception:
+        logger.exception("[PI] 未结算工具调用标记失败: run_id=%s", run_id)
+    if marked:
+        logger.warning("[PI] 运行结束仍有未结算工具调用，已标为 UNKNOWN: run_id=%s count=%d", run_id, marked)
+    forget_run(run_id)
+    return marked
 
 
 def reset() -> None:
@@ -236,6 +256,9 @@ async def execute_tool(
         )
 
     # 幂等必须在租约校验之后：否则旧代次可以靠缓存绕过租约。
+    #
+    # 两级幂等：进程内缓存挡重复调用（快），账本挡跨进程/重启的重复调用（可靠）。
+    # 先查内存：命中就不必碰数据库。
     cached = context.results.get(tool_call_id)
     if cached is not None:
         return PiToolResult(
@@ -245,13 +268,135 @@ async def execute_tool(
             message=cached.message,
         )
 
-    if tool_name == _FINISH_TOOL_NAME:
-        outcome = await _execute_finish_action(context, args)
-    else:
-        outcome = await _execute_func_tool(context, tool_name, args, tool_call_id)
+    record, verdict, _digest = await gtToolInvocationManager.claim(
+        run_id=run_id,
+        tool_call_id=tool_call_id,
+        tool_name=tool_name,
+        args=args,
+        effect_key=_effect_key_for(tool_name, args),
+    )
+
+    if verdict == gtToolInvocationManager.CLAIM_DUPLICATE and record is not None:
+        # 账本里有成功回执：跨进程重放也能直接得到旧结果，不再执行业务。
+        replayed = _payload_to_result(record.result_json or {})
+        context.results[tool_call_id] = replayed
+        return PiToolResult(
+            status="duplicate",
+            completed=replayed.completed,
+            result_text=replayed.result_text,
+            message=replayed.message,
+        )
+
+    if verdict == gtToolInvocationManager.CLAIM_CONFLICT:
+        # 同一调用 id 换了参数：不是合法重试，拒绝而不是"尽力执行一次"。
+        return PiToolResult(
+            status="rejected",
+            completed=False,
+            result_text="",
+            message=f"工具调用参数与首次记录不一致，已拒绝: {tool_name}/{tool_call_id}",
+        )
+
+    if verdict == gtToolInvocationManager.CLAIM_UNRESOLVED:
+        # 上次结果不可确认（执行中崩溃/超时）。再执行一遍可能造成重复副作用，
+        # 只能如实拒绝，把判断留给人工核对。
+        return PiToolResult(
+            status="rejected",
+            completed=False,
+            result_text="",
+            message=(
+                f"该工具调用上次的执行结果不可确认，已阻止重复执行: {tool_name}/{tool_call_id}。"
+                f"请先核对外部副作用是否已生效"
+            ),
+        )
+
+    if verdict == gtToolInvocationManager.CLAIM_LEDGER_ERROR:
+        # 账本不可用：退回进程内幂等，不让数据库问题阻断所有工具。
+        logger.error(
+            "[PI] 工具回执写库失败，退回进程内幂等: run_id=%s call_id=%s tool=%s",
+            run_id, tool_call_id, tool_name,
+        )
+
+    try:
+        if tool_name == _FINISH_TOOL_NAME:
+            outcome = await _execute_finish_action(context, args)
+        else:
+            outcome = await _execute_func_tool(context, tool_name, args, tool_call_id)
+    except Exception:
+        # 执行抛错时结果同样不可确认：标 UNKNOWN 而不是 FAILED，
+        # 因为异常可能发生在副作用已经发生之后。
+        if record is not None:
+            await _finish_quietly(record.id, EffectStatus.UNKNOWN, None)
+        raise
 
     context.results[tool_call_id] = outcome
+    if record is not None:
+        await _finish_quietly(
+            record.id,
+            EffectStatus.SUCCEEDED if outcome.status in ("ok", "duplicate") else EffectStatus.FAILED,
+            _result_to_payload(outcome),
+        )
     return outcome
+
+
+def _effect_key_for(tool_name: str, args: dict[str, Any]) -> str | None:
+    """给有外部副作用的工具算一个稳定效果键；纯读取类工具不产生效果键。
+
+    只对"做了就留下痕迹"的工具计算：容器命令、写文件、发消息。读取类工具重复执行
+    没有危害，给它们编效果键只会让账本噪音变多。
+
+    注意这里**只记录不拦截**：效果键是否构成"同一动作"需要业务判断（例如同一房间
+    发两条内容相同的消息可能是合法的），所以跨运行的去重留给任务级账本与人工核查，
+    本函数只负责把可复算的键留下来。
+    """
+    if not (tool_name in _EXTERNAL_EFFECT_TOOLS):
+        return None
+    digest = gtToolInvocationManager.args_hash(args)
+    return f"{tool_name}:{digest[:32]}"
+
+
+#: 会产生外部副作用的工具名前缀/全名。新增有副作用的工具时必须登记到这里，
+#: 否则它在账本里没有效果键，跨运行的重放就无从核对。
+_EXTERNAL_EFFECT_TOOLS = frozenset({
+    "send_chat_msg",
+    "container_bash",
+    "container_write_file",
+})
+
+
+def _result_to_payload(outcome: PiToolResult) -> dict[str, Any]:
+    """把工具结论转成可落库的字典，重放时能原样还原。"""
+    return {
+        "status": outcome.status,
+        "completed": outcome.completed,
+        "result_text": outcome.result_text,
+        "message": outcome.message,
+    }
+
+
+def _payload_to_result(payload: dict[str, Any]) -> PiToolResult:
+    """从落库字典还原工具结论；缺字段时给出保守默认值。"""
+    return PiToolResult(
+        status=str(payload.get("status") or "ok"),
+        completed=payload.get("completed") is True,
+        result_text=str(payload.get("result_text") or ""),
+        message=str(payload.get("message") or ""),
+    )
+
+
+async def _finish_quietly(
+    invocation_id: int,
+    status: EffectStatus,
+    result: dict[str, Any] | None,
+) -> None:
+    """回写回执，失败只记日志。
+
+    回执写失败不能让已经发生的业务动作"变成失败"：业务已经执行完了，
+    这里只是记录。真正需要纠偏的是启动恢复时的 UNKNOWN 汇总。
+    """
+    try:
+        await gtToolInvocationManager.finish(invocation_id, status=status, result=result)
+    except Exception:
+        logger.exception("[PI] 工具回执写入失败: invocation_id=%s status=%s", invocation_id, status.name)
 
 
 def _build_tool_call_context(context: PiRunContext, tool_name: str) -> ToolCallContext:
