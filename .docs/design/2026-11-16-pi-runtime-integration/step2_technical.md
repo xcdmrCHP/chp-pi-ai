@@ -267,27 +267,63 @@ P0.5 细化：`task_runs` 是一次实际 Pi 调用的运行记录，`task_attem
 
 | 表 | 必需字段 | 唯一约束/索引与职责 |
 |----|----------|---------------------|
-| `pi_sessions` | `id`, `session_ref`, `team_id`, `agent_id`, `scope_type` (`agent/task/room`), `scope_id` (TEXT，Agent 级用空串), `generation` (默认 0), `parent_session_id` (可空), `status` (`ACTIVE/CANDIDATE/ARCHIVED/CORRUPTED`), `session_file`, `cwd`, `config_version`, `last_run_id`, `last_used_at` | `session_ref` 唯一；`(team_id,agent_id,scope_type,scope_id,generation)` 唯一；同一 scope 仅一条 `ACTIVE` 的部分唯一索引；`parent_session_id` 保留换代来源。候选 fork 为 `CANDIDATE`，显式提升时先归档旧 ACTIVE，再激活新记录；多候选 fork 要补 `branch_key` 或独立 lineage，不能占同一 generation |
+| `pi_sessions` | `id`, `session_ref`, `team_id`, `agent_id`, `scope_type` (`agent/task/room`), `scope_id` (TEXT，Agent 级用空串；room 级存 `rooms.uuid`), `generation` (默认 0), `parent_session_id` (可空), `status` (`ACTIVE/CANDIDATE/ARCHIVED/CORRUPTED`), `session_file`, `cwd`, `config_version`, `last_run_id`, `last_used_at` | `session_ref` 唯一；`(team_id,agent_id,scope_type,scope_id,generation)` 唯一；同一 scope 仅一条 `ACTIVE` 的部分唯一索引；`parent_session_id` 保留换代来源。候选 fork 为 `CANDIDATE`，显式提升时先归档旧 ACTIVE，再激活新记录；多候选 fork 要补 `branch_key` 或独立 lineage，不能占同一 generation |
 | `task_attempts` | `id`, `task_id` (指向 `agent_tasks`), `job_id` (可空，关联触发的 job), `attempt_no`, `generation`, `session_id`, `status` (`RUNNING/SUCCEEDED/FAILED/CANCELLED/NEEDS_RECONCILIATION`), `failure_category`, `retryable`, `switch_reason` | `(task_id,attempt_no)` 唯一；按 task 与时间检索；跨 job 的尝试号只增不重置，失败分类及换代原因可审计 |
-| `task_runs` | `run_id`, `job_id`, `task_attempt_id` (房间轮次可空), `agent_id`, `team_id`, `session_id`, `job_attempt_no`, `room_id` / `room_key_snapshot` / `message_range` (房间来源可空), `status`, `lease_epoch`, `model_snapshot_json`, `config_version`, `started_at`, `finished_at`, `error_category` | `run_id` 唯一且 `(job_id,job_attempt_no)` 唯一；当前一个 job attempt 最多一个 run；模型快照记录实际 Provider/Model/参数，不保存凭据；房间来源用于后续安全交接 |
+| `task_runs` | `run_id`, `job_id`, `task_attempt_id` (房间轮次可空), `agent_id`, `team_id`, `session_id`, `job_attempt_no`, `room_id` / `room_uuid` / `room_key_snapshot` / `message_range` (房间来源可空), `status`, `lease_epoch`, `model_snapshot_json`, `config_version`, `started_at`, `finished_at`, `error_category` | `run_id` 唯一且 `(job_id,job_attempt_no)` 唯一；当前一个 job attempt 最多一个 run；模型快照记录实际 Provider/Model/参数，不保存凭据；`room_uuid` 是房间身份真相，`room_key_snapshot` 仅供展示与审计 |
 | `agent_run_leases` | `agent_id` (主键), `run_id`, `lease_owner`, `lease_epoch`, `lease_until` | Agent 级唯一租约实现全局串行；条件认领与 fencing token 递增必须在同一 SQLite 写事务中完成；Node 端的 session 锁只作额外防护 |
 | `tool_invocations` | `id`, `run_id`, `tool_call_id`, `tool_name`, `args_hash`, `effect_status` (`PENDING/SUCCEEDED/FAILED/UNKNOWN`), `result_json`, `started_at`, `finished_at` | `(run_id,tool_call_id)` 唯一；同 ID 不同参数哈希拒绝；记录每次调用和回执，不能只靠 run 内去重防止跨代次重复副作用 |
 | `task_effects` | `id`, `task_id`, `effect_key`, `first_invocation_id`, `effect_status`, `verified_at`, `reconciliation_note` | `(task_id,effect_key)` 唯一；跨 job/run/generation 的副作用账本；有风险的外部操作必须提供稳定 effect_key，认领时先核对是否已有已完成/未知效果，UNKNOWN 不自动重复 |
 | `run_events` | `id`, `run_id`, `seq`, `event_type`, `payload_json`, `occurred_at`, `created_at` | `(run_id,seq)` 唯一；写库后广播；以 `(run_id,seq)` 增量补齐，禁止只依赖 Node 内存事件缓冲 |
 
 `pi_sessions` 的 `session_file` 由 Node 管理，不由业务 ID 拼出路径；不把本地绝对路径
-直接下发浏览器。`scope_id` 一律归一为字符串；第二阶段房间会话使用稳定 `room_key`
-而非自增 `room_id`，但需先确认房间重命名/复用 key 的规则。Session 可以换代，
-业务任务身份、已完成的外部副作用和审计链不能随之重置。`parent_session_id` 是 lineage，
-不等于复制旧 JSONL；不自动把跨房间的私密内容灌入新会话。
+直接下发浏览器。`scope_id` 一律归一为字符串。
+
+**房间作用域用不可变 UUID，不用 `room_key`，也不用裸 `room_id`**（2026-11-19 核实）：
+
+| 候选 | 改名（房间/团队/部门） | 删除后重建同名房间 | 跨 DB 重建 | 结论 |
+|------|----------------------|-------------------|-----------|------|
+| `room_key`（`name@team`） | 会变 → 会话失联 | **不变 → 新房间继承旧会话（串台）** | 会变 | 不可用 |
+| `room_id`（AUTOINCREMENT） | 不变 | 新值 → 正确隔离 | 可能重排 → 串台 | 单库内可用 |
+| `rooms.uuid`（新增） | 不变 | 新值 → 正确隔离 | 随数据走 | **选用** |
+
+`room_key` 最危险的失败模式是**静默串台**：房间删掉再建一个同名的，key 完全一致，
+旧会话会被新房间直接继承，且没有任何报错。而 `room_id` 只在单个 db 文件内稳定，
+`sessions.index.json` 比 db 活得久时仍会错位。
+
+落地方案：给 `rooms` 加 `uuid TEXT` + 部分唯一索引（照 `teams.uuid` 的既有写法，
+`idx_teams_uuid ON teams(uuid) WHERE uuid IS NOT NULL`），创建房间时生成、永不修改、
+永不复用；`sessionUtil` 也已有确定性 uuid5 的先例。`room_key` 保留为展示与日志用。
+这一步属于 §11.2 迁移的一部分，不单独提前改表。
+
+Session 可以换代，业务任务身份、已完成的外部副作用和审计链不能随之重置。
+`parent_session_id` 是 lineage，不等于复制旧 JSONL；不自动把跨房间的私密内容灌入新会话。
 
 ### 11.3 事务、租约与副作用恢复
 
 1. Python 在短事务中条件认领 job、确认 Agent 无有效租约、分配新的 `lease_epoch`
    与 run/attempt 记录，提交后才向 Node 启动 run。`agent_run_leases` 是跨进程互斥，
-   当前每 Agent 一个 `JobConsumer` 仍保持；SQLite 的单写者限制用短事务和
-   `busy_timeout` 处理。租约过期不等于旧 Worker 已停止，所有工具回调与结算须检查
-   **当前租约持有人 + epoch + 未过期**；续租及接管都用 DB 时间与条件更新。
+   当前每 Agent 一个 `JobConsumer` 仍保持。租约过期不等于旧 Worker 已停止，所有工具
+   回调与结算须检查**当前租约持有人 + epoch + 未过期**；续租及接管都用 DB 时间与
+   条件更新。
+
+事务能力已核实（2026-11-19），不需要改 `db.py`：
+
+- 业务事务唯一入口是 `src/model/dbModel/base.py` 的 `atomic()`，根事务发的是
+  **`BEGIN IMMEDIATE`**（`ormService.py`），嵌套走 SAVEPOINT；块内所有查询复用同一
+  连接（ContextVar），因此"条件 UPDATE → 查 rowcount → 提升 epoch → INSERT run"
+  确实在同一事务里。
+- 条件更新原语已有：`gtScheduleJobManager.transition_job_status` 用 UPDATE 的
+  rowcount 判胜。它在 `atomic()` 外是裸 autocommit + 再次 SELECT，**入账本时必须
+  包进事务**，否则是 TOCTOU。
+- `busy_timeout` 实际为 30s（经 `sqlite3.connect(timeout=30)`）；peewee 的 `timeout`/
+  `pragmas` 参数在异步路径上是死参数。**锁超时后异常直传调用方，全仓库没有退避重试**。
+- 待补的四个小口子：`atomic()` 不返回值（认领结果只能靠 nonlocal 带出）；无锁超时
+  重试；无 DB 时间表达式封装（租约过期不能用进程时钟）；未用 RETURNING（认领后要再
+  SELECT，事务内安全）。
+- **迁移执行器没有文件级原子性**：`src/db.py` 用 `conn.executescript(sql)`，而
+  `executescript` 会先隐式提交挂起事务，多语句迁移"半截失败"是可能的，只靠
+  `IF NOT EXISTS` 与本仓库的"可忽略错误"规则兜住。含 `ALTER` + 回填的账本迁移需
+  单独处理（拆成单语句或改执行器），不能假设一个 .sql 文件是原子的。
 2. 启动协议以 `run_id` 幂等；同 ID 重放必须比较 session、prompt/配置摘要及代次，
    不一致拒绝。Node 侧进程内 RunRegistry 只是执行缓存，DB 才保存跨重启事实。
    Node 重启后不能因为 JSONL 可恢复就直接重放旧 prompt。索引或 JSONL 缺失时
@@ -299,6 +335,12 @@ P0.5 细化：`task_runs` 是一次实际 Pi 调用的运行记录，`task_attem
    须在 `task_effects` 用稳定 `effect_key` 认领并核对，无法验证则保持阻塞；
    房间发言等无 Task 的效果另以稳定消息 ID/业务幂等键约束，不伪造 task_id。
    对无法生成可靠 `effect_key` 的任意命令，明确禁止自动重试，由人工核对结果。
+
+   现有代码已给出该范式，直接照抄 `containerService/core.py` 的容器创建：
+   事务内落预记录（含空占位字段）→ 提交后执行 docker → 成功回写 → 失败走
+   best-effort 补偿并允许"需人工检查"。**不要**把 docker/HTTP 塞进 `atomic()`：
+   `BEGIN IMMEDIATE` 会把全库写锁持有到外部调用返回，200ms 慢事务告警会立刻刷屏，
+   且 `busy_timeout` 到期后所有写者一起失败。
 4. Run 事件由 Node 赋连续 seq；接收方幂等写入 `run_events` 后才向 Web 广播。
    事件缺口按游标补齐；若 Node 已重启且事件从未落库，记录缺口并标记待核查，
    不捏造成功事件。事件和 Pi JSONL 都不是 job 的完成信号。
@@ -338,10 +380,26 @@ P0.5 细化：`task_runs` 是一次实际 Pi 调用的运行记录，`task_attem
 及容器隔离需另做决策。对于 `agent`/`room` 会话，一个 Job 的失败不触发整体换代。
 
 **第一阶段即记录来源**：每次房间 Run 必须在 DB 记入 `room_id`、当时的 `room_key`
-及消息范围/游标，并在 Pi 会话里记录对应的 Run/scope 标记；标记机制须先用 SDK
-验证，确保与自动压缩/重启恢复兼容。
+及消息范围/游标，并在 Pi 会话里记录对应的 Run/scope 标记。
+
+该标记机制已实测（2026-11-19，SDK 1.5.2，无需真实模型）：用 `appendCustomEntry`
+写入 `chp.scope` 标记，再 `appendCompaction` 模拟压缩、`SessionManager.open` 重开：
+
+| 断言 | 结果 |
+|------|------|
+| 压缩后标记仍保留 | 2/2 条 |
+| 标记可读出房间归属 | `alpha@t1,beta@t1` |
+| 压缩不物理删除历史消息 | 4 条仍全在 |
+| 标记不进入模型上下文 | 投影里只有 `compaction`/`message` |
+| 条目顺序保留可切分边界 | `scope:alpha > message > message > scope:beta > ...` |
+
+关键依据：SDK 明确"Plain custom entries are display/state entries and do not
+participate in context"，且压缩是"追加一条 compaction 条目"而非删除旧条目——
+所以标记既不污染 prompt，也不会被压缩抹掉。这四条断言已固化进
+`pi-runtime/scripts/smoke.mjs`，SDK 升级破坏该行为会立刻失败。
+
 仅有 Pi JSONL 中混合的原文，事后无法可靠按房间拆分。第二阶段把 Agent 全局会话
-只读归档、新建 `(agent,room_key)` 会话；只交接经授权的该房间摘要与现有记忆服务
+只读归档、新建 `(agent, room uuid)` 会话；只交接经授权的该房间摘要与现有记忆服务
 许可共享的内容，不自动复制旧全局 Session。压缩已丢失来源或缺少 scope 标记的
 历史，明确标为**无法自动迁移**，由用户选择重建或人工交接。
 
@@ -365,6 +423,9 @@ Pi JSONL、事件负载、工具回执可能包含私有对话、路径与命令
 连续三次合格失败最多换一代，超时/取消/未知结果不换；第二阶段迁移不跨房间泄漏。
 这些用例未通过前不得将本节状态改为 current。
 
-落地前还需评审核对：`room_key` 在重命名/删除重建后的身份语义、Pi SDK 自定义
-scope 标记在压缩后的保留方式、SQLite 事务与外部工具效果的协调边界。三项
-核验结果要进入迁移与故障演练用例，不凭文档推定 SDK/数据库已经保证它们。
+三项前置核验已于 2026-11-19 完成，结论已并入上文：房间标识改用 `rooms.uuid`
+（`room_key` 会在删建同名房间时静默串台）；作用域标记经实测在压缩后保留且不进入
+上下文，并有常驻回归测试；事务能力已足够（`atomic()` 已是 `BEGIN IMMEDIATE`），
+但需注意 `atomic()` 不返回值、无锁超时重试、迁移执行器无文件级原子性。
+新的前置未决项：`rooms.uuid` 需随 preset 导入导出一起持久化，否则换环境后仍会
+失配；preset 的序列化字段需在迁移时一并补。
