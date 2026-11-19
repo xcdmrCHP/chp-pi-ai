@@ -268,11 +268,25 @@ P0.5 细化：`task_runs` 是一次实际 Pi 调用的运行记录，`task_attem
 | 步骤 | 内容 | 状态 |
 |------|------|------|
 | 1 | `pi_sessions` 双写：运行时决定会话，Python 把结果同步进账本 | **已完成** |
-| 2 | 租约 + `task_runs`：`JobConsumer` 认领时在同一事务里落记录 | 未开始 |
+| 2 | 租约 + `task_runs`：认领时在同一事务里落记录，并加待核查闸门 | **已完成** |
 | 3 | 工具回执迁库：`piToolBridgeService` 内存表换 DB | 未开始 |
 
-因此当前运行时行为与之前一致的部分是：**幂等表与运行上下文仍在内存**，
-`task_runs` / `tool_invocations` / `run_events` / `agent_run_leases` 尚无写入方。
+因此 `tool_invocations` / `run_events` / `task_effects` 仍无写入方，工具幂等表与运行
+上下文仍在内存。已接线的部分是 `pi_sessions`、`agent_run_leases`、`task_runs`。
+
+第 2 步的两处实现在驱动层而不是 `JobConsumer`，理由与后果都要记明：
+
+- 一次 Pi 运行才对应一条 `task_runs`，而会话在驱动里才确定；放在消费循环会多一层
+  传下去再传回来的胶水。Agent 级串行现有实现由"每 Agent 一个消费协程"保证，
+  账本租约在此之上补的是**跨进程与崩溃恢复**能力。
+- 认领返回三种结论：`claimed` / `busy` / `ledger_error`。`busy` 必须**跳过执行并报错**
+  （否则两个进程会同时产生副作用，租约形同虚设）；`ledger_error` 继续执行
+  （没有证据表明别人在跑，双写阶段不该让数据库抖动停掉所有 Agent）。
+
+待核查闸门按设计用账本反查，未改动 `schedule_jobs` 状态机：认领前查该 job 最近一次
+run，若为 `NEEDS_RECONCILIATION` 则拒绝并给出可操作提示。实机验证过——把一个已
+`FAILED`（可认领）的 job 复位并触发调度，闸门拦住它，且未产生新的 `task_runs` 行
+（即没有再次尝试可能已生效的操作）。
 新增的只有会话映射：`service/piSessionService.py` 在取会话时写 `pi_sessions`，
 写库失败只告警（双写阶段不该让数据库抖动升级成"Agent 不能工作"）。
 

@@ -15,6 +15,8 @@ from . import gtTeamManager
 from . import gtAgentContainerManager
 from . import gtAgentMemoryManager
 from . import gtPiSessionManager
+from . import gtTaskRunManager
+from . import gtAgentRunLeaseManager
 
 __all__ = [
     "gtAgentActivityManager",
@@ -32,4 +34,6 @@ __all__ = [
     "gtAgentContainerManager",
     "gtAgentMemoryManager",
     "gtPiSessionManager",
+    "gtTaskRunManager",
+    "gtAgentRunLeaseManager",
 ]

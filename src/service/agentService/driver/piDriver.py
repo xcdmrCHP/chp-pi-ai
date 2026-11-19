@@ -20,10 +20,10 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from constants import AgentActivityStatus, AgentActivityType, OpenaiApiRole, ScheduleJobType
+from constants import AgentActivityStatus, AgentActivityType, OpenaiApiRole, ScheduleJobType, TaskRunStatus
 from exception import TogoException
 from model.dbModel.gtScheduleJob import GtScheduleJob
-from service import agentActivityService, piSessionService, piToolBridgeService
+from service import agentActivityService, piSessionService, piToolBridgeService, taskRunService
 
 from .base import AgentDriver, AgentDriverConfig, AgentDriverHost, AgentTurnSetup
 from .piRuntimeClient import PiRuntimeClient, PiRunResult
@@ -50,6 +50,9 @@ ERROR_PI_RUN_NEEDS_RECONCILIATION = "pi_run_needs_reconciliation"
 #: 任务级运行缺少可归属的 agent_task_id。单独成码，便于运维区分"数据/配置缺陷"
 #: 与"模型执行失败"：前者不该消耗 token，也不该被当成一次失败的尝试。
 ERROR_PI_TASK_SCOPE_MISSING = "pi_task_scope_missing"
+#: 同一 Agent 的租约被其它执行者持有。单独成码，便于把"并发冲突"与"执行失败"分开看：
+#: 前者不该计入失败尝试，也不该被当成模型或工具的问题。
+ERROR_PI_AGENT_BUSY = "pi_agent_busy"
 
 
 class PiAgentDriver(AgentDriver):
@@ -165,6 +168,17 @@ class PiAgentDriver(AgentDriver):
             logger.info("[PI] 无待处理提示词，跳过本轮: agent_id=%s, job_id=%s", self.host.gt_agent.id, job.id)
             return
 
+        # 待核查闸门：上一轮停在外副作用不可确认时，**不得**自动再跑一遍。
+        # 现在 job 仍会被记成 FAILED，而 FAILED 属于可认领集合，所以必须在这里挡住，
+        # 否则同一个 job 会被反复认领、反复尝试同一批可能已生效的操作。
+        # 人工处理（核对无副作用）后再放行，见 taskRunService 的说明。
+        if await taskRunService.needs_reconciliation(job.id):
+            raise TogoException(
+                f"上一轮运行停在外副作用待核查，已阻止自动重跑: job_id={job.id}。"
+                f"请先确认外部副作用是否已生效，再人工重新触发",
+                ERROR_PI_RUN_NEEDS_RECONCILIATION,
+            )
+
         run_id = self._build_run_id(job)
         lease_epoch = self._lease_epoch(job)
         task_data = job.task_data or {}
@@ -188,6 +202,20 @@ class PiAgentDriver(AgentDriver):
             session_mode, scope_key = self._session_scope(job)
             # 经服务层取会话：它除了向运行时申请，还会把"该作用域当前用哪个会话"
             # 同步进账本（迁移 0023 的 pi_sessions），使映射在重启/索引丢失后仍有据可查。
+            outcome = await taskRunService.claim(
+                job,
+                agent_id=self.host.gt_agent.id,
+                team_id=self._team_id,
+                run_id=run_id,
+                job_attempt_no=lease_epoch,
+            )
+            if outcome.reason == taskRunService.BUSY:
+                # 另一个执行者正持有该 Agent 的租约。继续跑会让两边同时对同一个 Agent
+                # 产生副作用，租约本身就失去意义；抛错让 job 走 FAILED，等下次触发再说。
+                raise TogoException(
+                    f"Agent 正在其它执行者上运行，已跳过本轮: agent_id={self.host.gt_agent.id}",
+                    ERROR_PI_AGENT_BUSY,
+                )
             session_ref = await piSessionService.ensure_session(
                 self._client,
                 agent_id=self.host.gt_agent.id,
@@ -196,6 +224,8 @@ class PiAgentDriver(AgentDriver):
                 session_mode=session_mode,
                 scope_key=scope_key,
             )
+            # 会话确定之后才能把关联补上：运行记录先于会话创建。
+            await taskRunService.mark_running(run_id, session_ref=session_ref)
             await self._client.start_run(
                 run_id=run_id,
                 session_ref=session_ref,
@@ -210,6 +240,14 @@ class PiAgentDriver(AgentDriver):
             # 而下面 finally 已经清掉了工具上下文，后续工具调用只会全部被拒，
             # 留下"Python 认为失败、Node 还在产生副作用"的不一致状态。
             await self._abort_quietly(run_id, "Python 侧等待超时或中断")
+            # 异常路径不会走到 _settle，所以这里补写终态并释放租约：
+            # 否则租约要等 TTL 过期才可被接管，崩溃后表现为"这个 Agent 一直不可用"。
+            await taskRunService.finish(
+                run_id,
+                status=TaskRunStatus.FAILED,
+                agent_id=self.host.gt_agent.id,
+                error_category="interrupted",
+            )
             raise
         finally:
             self._active_run_id = None
@@ -259,6 +297,16 @@ class PiAgentDriver(AgentDriver):
             status=AgentActivityStatus.SUCCEEDED if result.succeeded else AgentActivityStatus.FAILED,
             detail=f"pi run {result.status} run_id={result.run_id} events={len(result.events)}",
             error_message=result.error,
+        )
+
+        # 终态先落账本，再抛错：待核查闸门靠这条记录判断"上次是否需要人工介入"，
+        # 顺序反了就会出现"抛了错但账本还显示在跑"的窗口。
+        await taskRunService.finish(
+            result.run_id,
+            status=taskRunService.to_run_status(result.status),
+            agent_id=self.host.gt_agent.id,
+            # 分类只记可自动判定的粗粒度原因；"上下文污染"这类需要人工判断的不在此臆测。
+            error_category=(result.status if not result.succeeded else None),
         )
 
         if result.succeeded:

@@ -1,0 +1,193 @@
+"""运行账本的服务层：认领（租约 + 运行记录）、结算、待核查闸门。
+
+**当前阶段仍是"记账 + 观察"，不是强制闭合**：账本写入失败只告警，运行继续。
+理由是现有链路还没有任何账本依赖，突然把记账失败升级成"不能运行"，
+会让一次数据库抖动直接停掉所有 Agent。等工具回执也迁到账本之后，
+再由独立的开关决定是否失败闭合。
+
+为什么放在驱动层而不是 `JobConsumer`：一次 Pi 运行才对应一条 `task_runs`，
+而会话是在驱动里才确定的；放在 `JobConsumer` 会多一层"传下去再传回来"的胶水。
+Agent 级串行目前由每个 Agent 一个消费协程保证，账本租约在此之上补的是
+**跨进程与崩溃恢复**能力，不是替代现有串行。
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import socket
+from dataclasses import dataclass
+from typing import Any
+
+from constants import TaskRunStatus
+from dal.db import gtAgentRunLeaseManager, gtRoomManager, gtTaskRunManager, gtTeamManager
+from model.dbModel.base import atomic
+from model.dbModel.gtScheduleJob import GtScheduleJob
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class RunClaim:
+    """一次认领的结果。`lease_epoch` 是 fencing token，后续结算要用它校验。"""
+
+    run_id: str
+    task_run_id: int
+    lease_epoch: int
+
+
+@dataclass(frozen=True)
+class ClaimOutcome:
+    """认领结论。三种原因必须分开，否则会把"别人正在跑"当成"可以继续跑"。
+
+    - ``claimed``：拿到租约并写好运行记录，可以执行。
+    - ``busy``：租约被其它执行者持有。**必须跳过本次执行**，否则两个进程会同时
+      对同一个 Agent 产生副作用，租约等于白设。
+    - ``ledger_error``：账本写失败（数据库抖动等）。此时没有任何证据表明别人在跑，
+      继续执行比停掉所有 Agent 更合理；这是双写阶段的取舍，账本成为唯一真源后
+      这里要改成失败闭合。
+    """
+
+    claim: RunClaim | None
+    reason: str
+
+
+#: 认领原因常量；用字符串而不是枚举：只在进程内流转，不需要持久化。
+CLAIMED = "claimed"
+BUSY = "busy"
+LEDGER_ERROR = "ledger_error"
+
+
+def _owner_id() -> str:
+    """租约持有者标识：主机名 + pid。
+
+    只用 pid 不够：不同机器上同一个 pid 会互相误认成"自己"。
+    """
+    return f"{socket.gethostname()}:{os.getpid()}"
+
+
+async def claim(
+    job: GtScheduleJob,
+    *,
+    agent_id: int,
+    team_id: int,
+    run_id: str,
+    job_attempt_no: int,
+) -> ClaimOutcome:
+    """认领一次运行：取租约 + 落运行记录。
+
+    租约与运行记录在**同一个事务**里写：分开提交会出现"租约拿到了、运行记录没写成"，
+    表现为这个 Agent 卡住直到租约过期，而账本上什么都没有。
+    """
+    try:
+        async with atomic():
+            epoch = await gtAgentRunLeaseManager.acquire(agent_id, run_id, _owner_id())
+            if epoch is None:
+                logger.warning(
+                    "[PI] Agent 租约被占用，跳过本次运行: agent_id=%s run_id=%s", agent_id, run_id,
+                )
+                return ClaimOutcome(claim=None, reason=BUSY)
+
+            room = await _resolve_room(job)
+            record, _created = await gtTaskRunManager.create_pending(
+                run_id=run_id,
+                job_id=job.id,
+                job_attempt_no=job_attempt_no,
+                agent_id=agent_id,
+                team_id=team_id,
+                lease_epoch=epoch,
+                room_id=room.get("room_id"),
+                room_uuid=room.get("room_uuid"),
+                room_key_snapshot=room.get("room_key"),
+            )
+    except Exception:
+        logger.exception(
+            "[PI] 运行账本写入失败（本次继续执行）: agent_id=%s run_id=%s", agent_id, run_id,
+        )
+        return ClaimOutcome(claim=None, reason=LEDGER_ERROR)
+
+    claim = RunClaim(run_id=run_id, task_run_id=record.id, lease_epoch=epoch)
+    return ClaimOutcome(claim=claim, reason=CLAIMED)
+
+
+async def _resolve_room(job: GtScheduleJob) -> dict[str, Any]:
+    """整理房间来源信息，供第二阶段按房间切分历史使用。
+
+    `room_uuid` 是身份真相（改名不变、删建同名不复用）；`room_key` 只是当时的展示值，
+    存成快照便于人工对账，**不能**拿它做作用域。
+    """
+    task_data = job.task_data or {}
+    room_id = task_data.get("room_id")
+    if not isinstance(room_id, int):
+        return {}
+
+    room = await gtRoomManager.get_room_by_id(room_id)
+    if room is None:
+        # 房间已被删除：保留 room_id 供追溯，但不要凭它编造 uuid。
+        return {"room_id": room_id}
+
+    team = await gtTeamManager.get_team_by_id(room.team_id)
+    room_key = f"{room.name}@{team.name}" if team is not None else None
+    return {"room_id": room_id, "room_uuid": room.uuid, "room_key": room_key}
+
+
+async def mark_running(run_id: str, *, session_ref: str | None, config_version: str = "") -> int | None:
+    """运行真正开始：把会话关联写到运行记录上，返回 `pi_sessions.id`。"""
+    session_id: int | None = None
+    if session_ref:
+        try:
+            from dal.db import gtPiSessionManager
+
+            session_row = await gtPiSessionManager.get_by_ref(session_ref)
+            session_id = session_row.id if session_row is not None else None
+        except Exception:
+            logger.exception("[PI] 读取会话记录失败: session_ref=%s", session_ref)
+
+    try:
+        await gtTaskRunManager.mark_running(
+            run_id, session_id=session_id, config_version=config_version or None,
+        )
+    except Exception:
+        logger.exception("[PI] 运行记录转 RUNNING 失败（本次继续执行）: run_id=%s", run_id)
+    return session_id
+
+
+async def finish(
+    run_id: str,
+    *,
+    status: TaskRunStatus,
+    agent_id: int,
+    error_category: str | None = None,
+) -> None:
+    """写运行终态并释放租约。失败只告警。"""
+    try:
+        await gtTaskRunManager.finish(run_id, status=status, error_category=error_category)
+    except Exception:
+        logger.exception("[PI] 运行终态写入失败: run_id=%s status=%s", run_id, status.name)
+    try:
+        await gtAgentRunLeaseManager.release(agent_id, run_id)
+    except Exception:
+        logger.exception("[PI] 租约释放失败（等待过期接管）: agent_id=%s run_id=%s", agent_id, run_id)
+
+
+def to_run_status(runtime_status: str) -> TaskRunStatus:
+    """把运行时返回的字符串映射成账本枚举。
+
+    用显式映射而不是 `TaskRunStatus[name]`：运行时是独立进程，状态拼写属于协议的一部分，
+    未知值应当落到 FAILED 并保留原始串，而不是让 KeyError 把一次运行变成异常。
+    """
+    try:
+        return TaskRunStatus[runtime_status]
+    except KeyError:
+        logger.warning("[PI] 未知运行状态，按 FAILED 记账: %r", runtime_status)
+        return TaskRunStatus.FAILED
+
+
+async def needs_reconciliation(job_id: int) -> bool:
+    """该 job 上一次运行是否停在待核查；用于挡住无人工介入的重复认领。"""
+    try:
+        return await gtTaskRunManager.needs_reconciliation(job_id)
+    except Exception:
+        # 账本不可用时不能凭空断言"需要核查"，否则所有 job 都跑不动。
+        logger.exception("[PI] 待核查判定失败（按否处理）: job_id=%s", job_id)
+        return False
