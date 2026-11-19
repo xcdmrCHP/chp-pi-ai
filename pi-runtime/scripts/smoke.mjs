@@ -8,6 +8,7 @@
 
 import { createServer } from "node:http";
 import { spawn } from "node:child_process";
+import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { randomUUID } from "node:crypto";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -179,6 +180,35 @@ async function main() {
 
     const unknownRun = await fetch(`${base}/internal/v1/runs/no-such-run/steer`, { method: "POST", headers: auth, body: JSON.stringify({ message: "x", idempotency_key: "k2" }) });
     check("未知 run 的 steer 返回 404", unknownRun.status === 404);
+
+    // 会话作用域标记：后续"按房间切分历史"全靠它，SDK 升级后失效必须立刻发现。
+    // 不需要真实模型：压缩条目直接写入，验证的是持久化与上下文投影规则。
+    const scopeDir = mkdtempSync(join(tmpdir(), "scope-"));
+    const scopeMgr = SessionManager.create("/tmp", scopeDir);
+    check("新建会话在首条消息前不落盘", scopeMgr.getEntries().length === 0);
+    scopeMgr.appendCustomEntry("chp.scope", { room_key: "alpha@t1" });
+    scopeMgr.appendMessage({ role: "user", content: "a", timestamp: Date.now() });
+    scopeMgr.appendMessage({ role: "assistant", content: "b", timestamp: Date.now() });
+    scopeMgr.appendCustomEntry("chp.scope", { room_key: "beta@t1" });
+    scopeMgr.appendMessage({ role: "user", content: "c", timestamp: Date.now() });
+    scopeMgr.appendMessage({ role: "assistant", content: "d", timestamp: Date.now() });
+    const lastAssistant = [...scopeMgr.getEntries()].reverse().find((e) => e.type === "message" && e.message?.role === "assistant");
+    scopeMgr.appendCompaction("摘要", lastAssistant?.id ?? null, 100);
+
+    const reopened = SessionManager.open(scopeMgr.getSessionFile(), undefined, "/tmp");
+    const scopeEntries = reopened.getEntries();
+    const scopeMarkers = scopeEntries.filter((e) => e.type === "custom" && e.customType === "chp.scope");
+    check("压缩后作用域标记仍保留", scopeMarkers.length === 2, `实际=${scopeMarkers.length}`);
+    check(
+      "标记可读出房间归属",
+      scopeMarkers.map((m) => m.data?.room_key).join(",") === "alpha@t1,beta@t1",
+      `实际=${scopeMarkers.map((m) => m.data?.room_key).join(",")}`,
+    );
+    check("压缩不物理删除历史消息", scopeEntries.filter((e) => e.type === "message").length === 4);
+    check(
+      "标记不进入模型上下文",
+      reopened.buildContextEntries().every((e) => e.type !== "custom"),
+    );
   } finally {
     runtime.stdin.end();
     await sleep(600);
