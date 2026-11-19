@@ -16,7 +16,7 @@
 | §1 | 所有权划分 | 已按此实现（Python 管业务，Node 管对话与工具循环） |
 | §2 | 进程与目录结构 | 部分：`pi-runtime/` 与 `piDriver.py` 已存在；`resources/` 尚未创建 |
 | §3 | 内部协议 | 部分：sessions / runs / events / abort / steer / tools.schema / tools.execute 已实现；`task_id`、`model_snapshot` 等字段未加 |
-| §4 | 早期平台化数据库蓝图 | 未实现；当前迁移已到 0022，P0.5 的实际落地顺序与字段以 §11 为准 |
+| §4 | 早期平台化数据库蓝图 | 未实现；当前迁移已到 0023，P0.5 的实际落地顺序与字段以 §11 为准 |
 | §5 | 状态机 | 部分：TaskRun / Approval / Integration 未实现；Run 状态已在运行时实现 |
 | §6 | Workspace 与 Git | **未实现** |
 | §7 | Model Pool 与资源装配 | **未实现**（模型只支持 models.json 的单 provider 引用） |
@@ -115,7 +115,7 @@ repository/
 | `integration_items` | `batch_id`, `repository_id`, `old_target_commit`, `new_target_commit`, `state`, `evidence_json` |
 
 以上是早期平台化蓝图，不能直接作为 P0.5 的 DDL。当前最新迁移为
-`assets/migrate/0022_unify_agent_driver_to_pi.sql`；后续必须从未占用的编号开始，先兼容
+`assets/migrate/0023_pi_run_ledger.sql`；后续必须从未占用的编号开始，先兼容
 旧数据再加强约束，**已发布版本的迁移内容不可修改**。P0.5 具体契约见 §11。
 
 ## 5. 状态机
@@ -259,11 +259,21 @@ P0.5 细化：`task_runs` 是一次实际 Pi 调用的运行记录，`task_attem
 不得仅因房间不同就认为已隔离，阶段二完成后才具备会话层房间隔离。
 排队保留现有 job 顺序作为初始策略；长任务饥饿的公平性另外定义，不修改当前优先级。
 
-### 11.2 拟新增的数据结构与约束
+### 11.2 数据结构与约束（建表已落地，接线未做）
 
-下表为**逻辑模型，不是已经可执行的迁移 SQL**；字段类型、外键及删除策略需在
-迁移评审时用 SQLite/Peewee 验证。所有新表保留创建/更新时间与可定位的错误原因；
-持久化 JSON 字段需限制体积并保护敏感内容。
+表结构已由 `assets/migrate/0023_pi_run_ledger.sql` 建立，模型在
+`src/model/dbModel/gt{PiSession,TaskAttempt,TaskRun,AgentRunLease,ToolInvocation,TaskEffect,RunEvent}.py`。
+**`0023` 只建表与加列，没有任何调用方**：账本写入、租约认领、工具回执迁移到 DB
+仍待实施，因此现在运行时行为与之前完全一致（幂等表仍在内存）。
+
+实现时确定的几处细节（与早期草案不同，均在迁移与模型注释里写明理由）：
+
+- `agent_run_leases` 用自增 `id` + `agent_id` 唯一索引，**不用 `agent_id` 直接当主键**：
+  模型基类自带自增 `id`，两者冲突会生成不存在的列。
+- `rooms.uuid` 由迁移回填存量行；**新建房间由 `gtRoomManager.save_room` 生成**，
+  更新分支刻意不带该字段（改名不得改变身份）。这条链路不接上，uuid 会保持 NULL，
+  而部分唯一索引不比较 NULL，等于约束无效——有集成测试锁定。
+- `scope_id` 为 `NOT NULL DEFAULT ''`：Agent 级作用域用空串，NULL 会被唯一索引忽略。
 
 | 表 | 必需字段 | 唯一约束/索引与职责 |
 |----|----------|---------------------|
