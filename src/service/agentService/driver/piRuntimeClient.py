@@ -30,7 +30,12 @@ _TERMINAL_RUN_STATES = {
 
 
 class PiRuntimeError(RuntimeError):
-    """Pi Runtime 调用失败。"""
+    """Pi Runtime 调用失败，保留 HTTP 状态以便调用方区分终止与可重试错误。"""
+
+    def __init__(self, message: str, *, status_code: int | None = None) -> None:
+        """允许无 HTTP 响应的旧调用继续只传消息，避免依赖异常文本判断状态。"""
+        super().__init__(message)
+        self.status_code = status_code
 
 
 @dataclass
@@ -107,7 +112,11 @@ class PiRuntimeClient:
         async with self._session.request(method, url, json=payload, headers=self._headers) as response:
             text = await response.text()
             if response.status >= 400:
-                raise PiRuntimeError(f"{method} {path} 失败: HTTP {response.status} {text[:300]}")
+                # 保留结构化状态码：未知 run 的 404 不应被采集器当作暂时故障反复重试。
+                raise PiRuntimeError(
+                    f"{method} {path} 失败: HTTP {response.status} {text[:300]}",
+                    status_code=response.status,
+                )
             if not text:
                 return {}
             import json
@@ -210,13 +219,26 @@ class PiRuntimeClient:
         return await self._request("POST", "/internal/v1/runs", payload)
 
     async def wait_run(self, run_id: str, *, timeout_seconds: float = 120.0) -> PiRunResult:
-        """轮询直到 run 进入终态，并取回全部事件。"""
+        """等待可结算的状态并取回事件，归档运行交由人工核查。"""
         deadline = asyncio.get_running_loop().time() + timeout_seconds
-        status_payload: dict[str, Any] = {}
         while True:
             status_payload = await self._request("GET", f"/internal/v1/runs/{run_id}")
-            if str(status_payload.get("status")) in _TERMINAL_RUN_STATES:
+            status = str(status_payload.get("status"))
+            # 归档只证明旧事件还在，不能确认原运行终态或外部副作用，必须独立转入待核查。
+            if status == "ARCHIVED":
+                status_payload = {
+                    "status": "NEEDS_RECONCILIATION",
+                    "business_completed": False,
+                    "error": (
+                        "Pi 运行时已重启，原运行终态不可知，外部操作可能已生效。"
+                        "请先人工核查，避免重试造成重复操作。"
+                    ),
+                }
                 break
+            # 运行时已确认终态时可直接结算，即使这次状态查询耗尽了轮询预算。
+            if status in _TERMINAL_RUN_STATES:
+                break
+            # 只有仍需等待的状态才走超时中断，由驱动决定如何收尾。
             if asyncio.get_running_loop().time() >= deadline:
                 raise PiRuntimeError(f"run {run_id} 在 {timeout_seconds}s 内未结束")
             await asyncio.sleep(self._poll_interval)
@@ -238,6 +260,12 @@ class PiRuntimeClient:
         """
         return await self._request(
             "GET", f"/internal/v1/runs/{run_id}/events?after_seq={int(after_seq)}"
+        )
+
+    async def ack_events(self, run_id: str, up_to_seq: int) -> dict[str, Any]:
+        """确认已落库的事件边界；兼容旧运行时的失败降级由采集器负责。"""
+        return await self._request(
+            "POST", f"/internal/v1/runs/{run_id}/events/ack", {"up_to_seq": up_to_seq},
         )
 
     async def fetch_run_status(self, run_id: str) -> dict[str, Any]:

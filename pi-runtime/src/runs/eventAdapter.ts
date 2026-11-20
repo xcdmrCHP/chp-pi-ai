@@ -7,6 +7,7 @@
  */
 
 import type { AgentSessionEvent } from "@earendil-works/pi-coding-agent";
+import type { RunEventStore } from "./runEventStore.js";
 
 /**
  * 适配器的输入是 `AgentSession` 事件，它比裸 `Agent` 多出会话级事件
@@ -51,7 +52,8 @@ export class EventAdapter {
   private seq = 0;
   private readonly events: RunEvent[] = [];
 
-  constructor(private readonly runId: string) {}
+  /** 由运行时注入磁盘缓冲，适配器仍是唯一的 seq 分配方。 */
+  constructor(private readonly runId: string, private readonly store: RunEventStore) {}
 
   /** 记录一条平台事件；seq 从 1 开始，保证 `?after_seq=0` 能拿到全部。 */
   append(eventType: string, payload: Record<string, unknown>): RunEvent {
@@ -65,6 +67,8 @@ export class EventAdapter {
       payload,
     };
     this.events.push(event);
+    // 内存仍是当前进程的读取源，磁盘缓冲只补足重启后的恢复窗口。
+    this.store.append(event);
     return event;
   }
 

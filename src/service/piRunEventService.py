@@ -3,10 +3,9 @@
 为什么由 Python 采集而不是 Node 直接写库：数据库只有 Python 这一个写入方，
 迁移与事务语义都以此为前提。Node 只负责生成事件与分配序号。
 
-**能力边界要说清**：Python 只能落库"已经被拉到手"的事件。运行时的事件缓冲在内存里，
-Node 若在两次拉取之间崩溃，那段事件就再也拿不到。所以这里能做到的是
-"已落库的事件不因任何重启而丢失"，做不到"Node 崩溃前的事件也能回放"。
-后者需要 Node 侧先做本地持久化缓冲，属于下一阶段。
+**能力边界要说清**：Python 只能落库"已经被拉到手"的事件。支持持久化缓冲的运行时
+可在重启后继续提供归档事件；只有完整性对账通过才确认落库边界，允许运行时清理缓冲。
+旧版运行时没有确认端点时只记录告警；能否补回重启前的事件取决于运行时是否保存了缓冲。
 
 采集失败一律不影响运行本身：事件是审计与展示，缺事件不该让一次已完成的业务动作
 变成失败；缺口会被记录并如实报告。
@@ -56,6 +55,8 @@ class RunEventCollector:
     #: 协作式停止标志。不用 task.cancel()：取消可能落在"已拉取、未写库"之间，
     #: 这一批事件就白拉了（真实运行时还能重拉，但没必要制造这种窗口）。
     _stopping: bool = field(default=False, repr=False)
+    #: 未知 run 的 404 是终止信号，收尾时也不应继续请求同一个失效来源。
+    _unavailable: bool = field(default=False, repr=False)
 
     async def start(self) -> None:
         """读回已落库游标并启动后台拉取。
@@ -73,6 +74,7 @@ class RunEventCollector:
             logger.exception("[PI-EVENTS] 读取已落库游标失败，从 0 开始: run_id=%s", self.run_id)
             self.cursor = 0
         self._stopping = False
+        self._unavailable = False
         self._task = asyncio.create_task(self._loop())
 
     async def _loop(self) -> None:
@@ -90,7 +92,22 @@ class RunEventCollector:
 
     async def sync(self) -> int:
         """拉取一次并写库，返回本次写入条数。"""
-        payload = await self.client.fetch_events(self.run_id, after_seq=self.cursor)
+        # driver 包会反向导入采集器，延迟加载异常类型以避免模块初始化时循环依赖。
+        from service.agentService.driver.piRuntimeClient import PiRuntimeError
+
+        if self._unavailable:
+            # 404 后保留落库结果，避免后台循环和收尾分别重复请求、重复告警。
+            return 0
+        try:
+            payload = await self.client.fetch_events(self.run_id, after_seq=self.cursor)
+        except PiRuntimeError as exc:
+            if exc.status_code != 404:
+                # 网络或服务端故障仍走原来的重试与错误统计，不能误判成永久不可拉取。
+                raise
+            self._unavailable = True
+            self._stopping = True
+            logger.warning("[PI-EVENTS] 运行已不可拉取，停止采集并保留已落库事件: run_id=%s", self.run_id)
+            return 0
         events: list[dict[str, Any]] = list(payload.get("events") or [])
         if not events:
             return 0
@@ -143,23 +160,44 @@ class RunEventCollector:
         # 只同步一次会漏掉它们，轨迹看起来"少了几条"。
         await self._drain()
 
+        persisted_known = False
         try:
             persisted = await gtRunEventManager.count(self.run_id)
+            persisted_known = True
         except Exception:
             self.errors += 1
             logger.exception("[PI-EVENTS] 统计已落库事件失败: run_id=%s", self.run_id)
             persisted = 0
         expected = await self._expected_count()
-        complete = expected is not None and persisted >= expected
-        if expected is not None and not complete:
+        # 统计失败时的 0 只是摘要兜底，不能与空运行对账后误删运行时缓冲。
+        complete = persisted_known and expected is not None and persisted >= expected
+        acked = False
+        if complete:
+            # 条数用于完整性对账，清理边界必须另读数据库最大序号，不能依赖内存游标。
+            try:
+                up_to_seq = await gtRunEventManager.last_seq(self.run_id)
+                acknowledgement = await self.client.ack_events(self.run_id, up_to_seq)
+                acked = acknowledgement.get("status") == "acked"
+                if not acked:
+                    # unknown_run 虽返回 200，仍不代表运行时接受了落库确认。
+                    logger.warning(
+                        "[PI-EVENTS] 运行时未确认事件落库: run_id=%s status=%s",
+                        self.run_id, acknowledgement.get("status"),
+                    )
+            except Exception as exc:
+                # 旧版运行时没有 ack 端点属于正常兼容场景，不影响已经完成的收尾对账。
+                logger.warning("[PI-EVENTS] 事件落库确认失败: run_id=%s error=%s", self.run_id, exc)
+        else:
+            # 无法取得期望条数也不能确认完整，必须保留缓冲供后续补拉或人工恢复。
             logger.warning(
-                "[PI-EVENTS] 事件不完整: run_id=%s persisted=%d expected=%d gap=%s",
+                "[PI-EVENTS] 事件不完整，保留运行时缓冲: run_id=%s persisted=%d expected=%s gap=%s",
                 self.run_id, persisted, expected, self.gap_detected,
             )
         return {
             "persisted": persisted,
             "expected": expected,
             "complete": complete,
+            "acked": acked,
             "gap_detected": self.gap_detected,
             "errors": self.errors,
         }

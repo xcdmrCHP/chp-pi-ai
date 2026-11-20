@@ -1,8 +1,8 @@
 /**
  * Pi Runtime HTTP 服务（内部接口，回环地址 + token 鉴权）。
  *
- * 刻意不引入 Web 框架：本服务只有 7 个内部接口，手写路由可以省掉一整套依赖，
- * 也让"哪些接口对外可见"这件事在代码里一眼看清。
+ * 刻意不引入 Web 框架：手写路由可以省掉一整套依赖，
+ * 也让“哪些接口对外可见”在代码里一眼看清。
  */
 
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
@@ -10,16 +10,26 @@ import { loadConfig, tokenMatches, type RuntimeConfig } from "./security/runtime
 import { resolveModel, type ResolvedModel } from "./models/modelResolver.js";
 import { SessionRegistry } from "./sessions/sessionRegistry.js";
 import { EventAdapter } from "./runs/eventAdapter.js";
-import { RunRegistry, executeRun, type StartRunInput } from "./runs/runExecutor.js";
+import { RunRegistry, executeRun, type RunStatus, type StartRunInput } from "./runs/runExecutor.js";
+import { RunEventStore } from "./runs/runEventStore.js";
 import { fetchToolSchemas } from "./tools/togoBridge.js";
 
+/** 单次请求体的最大大小；大请求拒绝以限制服务端内存占用。 */
 const MAX_BODY_BYTES = 4 * 1024 * 1024;
+
+/** 只有终态才能删除整个缓冲；QUEUED、CLAIMED、SETTLING 还可能生成事件。 */
+const SETTLED_RUN_STATUSES = new Set<RunStatus>(["SUCCEEDED", "FAILED", "CANCELLED", "NEEDS_RECONCILIATION"]);
+
+/** 匹配单个已编码 ID，并把事件确认识别为独立子路由。 */
+const RUN_ROUTE = /^\/internal\/v1\/runs\/([^/]+)(\/events\/ack|\/events|\/abort|\/steer|\/compact)?$/;
 
 interface RuntimeContext {
   readonly config: RuntimeConfig;
   readonly resolved: ResolvedModel;
   readonly sessions: SessionRegistry;
   readonly runs: RunRegistry;
+  /** 独立于内存登记表，使重启后仍能读取原进程留下的缓冲。 */
+  readonly runEvents: RunEventStore;
 }
 
 /** 读取 JSON 请求体。超过上限直接断开，避免内存被大请求吃掉。 */
@@ -40,6 +50,7 @@ async function readJsonBody(req: IncomingMessage): Promise<Record<string, unknow
   return JSON.parse(Buffer.concat(chunks).toString("utf-8")) as Record<string, unknown>;
 }
 
+/** 统一序列化 JSON 响应，保证接口使用一致的内容类型和长度头。 */
 function sendJson(res: ServerResponse, status: number, payload: unknown): void {
   const body = JSON.stringify(payload);
   res.writeHead(status, {
@@ -81,7 +92,13 @@ async function handleStartRun(
     return;
   }
 
-  const adapter = new EventAdapter(runId);
+  // 重启后也认已有缓冲，防止同一个 run 从 seq=1 重新写入旧记录。
+  if (ctx.runEvents.count(runId) !== undefined) {
+    sendJson(res, 200, { status: "duplicate", run_id: runId, run_status: "ARCHIVED" });
+    return;
+  }
+
+  const adapter = new EventAdapter(runId, ctx.runEvents);
   const state = ctx.runs.create(runId, adapter);
   adapter.append("run.queued", { sessionRef });
 
@@ -112,7 +129,9 @@ async function handleStartRun(
       });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      // 已经创建了 state，需要清掉，否则同 run_id 重试会命中这条空记录。
+      // 同步回滚内存和磁盘登记：尚未接受的请求仍可用同一 run_id 重试。
+      state.status = "FAILED";
+      ctx.runEvents.ack(runId, Number.MAX_SAFE_INTEGER, true);
       ctx.runs.remove(runId);
       sendJson(res, 502, { status: "rejected", message });
       return;
@@ -177,13 +196,48 @@ async function handleRequest(
     return;
   }
 
-  // /internal/v1/runs/{id}[/events|/abort|/steer]
-  const runMatch = /^\/internal\/v1\/runs\/([^/]+)(\/events|\/abort|\/steer|\/compact)?$/.exec(path);
+  const runMatch = RUN_ROUTE.exec(path);
   if (runMatch) {
     const runId = decodeURIComponent(runMatch[1] as string);
     const action = runMatch[2];
+
+    // 确认可在重启后到达，不依赖进程内登记，也不改写内存事件历史。
+    if (action === "/events/ack" && req.method === "POST") {
+      const upToSeq = (await readJsonBody(req))?.up_to_seq;
+      // 不做字符串到数字的隐式转换，避免错误请求误删缓冲。
+      if (typeof upToSeq !== "number" || !Number.isFinite(upToSeq)) {
+        sendJson(res, 400, { status: "rejected", message: "up_to_seq 必须是数字" });
+        return;
+      }
+      // 读完请求体再取状态，避免异步读取期间运行状态发生变化。
+      const state = ctx.runs.get(runId);
+      const remaining = ctx.runEvents.ack(runId, upToSeq, !state || SETTLED_RUN_STATUSES.has(state.status));
+      // 重试可能恰好发生在文件删除之后，未知运行不能当作请求失败。
+      sendJson(res, 200, remaining !== undefined || state
+        ? { status: "acked", remaining: remaining ?? 0 }
+        : { status: "unknown_run" });
+      return;
+    }
+
     const state = ctx.runs.get(runId);
     if (!state) {
+      // 归档只提供可重拉事件及其条数，不伪造原进程的业务终态。
+      if (!action && req.method === "GET") {
+        const count = ctx.runEvents.count(runId);
+        if (count !== undefined) {
+          sendJson(res, 200, { run_id: runId, status: "ARCHIVED", archived: true, event_count: count });
+          return;
+        }
+      }
+      // 对归档沿用相同的游标语义；不存在的缓冲仍走原 404 响应。
+      if (action === "/events" && req.method === "GET") {
+        const events = ctx.runEvents.read(runId);
+        if (events !== undefined) {
+          const afterSeq = parseAfterSeq(url);
+          sendJson(res, 200, { run_id: runId, events: events.filter((event) => event.seq > afterSeq) });
+          return;
+        }
+      }
       sendJson(res, 404, { status: "unknown_run", run_id: runId });
       return;
     }
@@ -202,10 +256,9 @@ async function handleRequest(
     }
 
     if (action === "/events" && req.method === "GET") {
-      const afterSeq = Number.parseInt(url.searchParams.get("after_seq") ?? "0", 10);
       sendJson(res, 200, {
         run_id: runId,
-        events: state.events.since(Number.isNaN(afterSeq) ? 0 : afterSeq),
+        events: state.events.since(parseAfterSeq(url)),
       });
       return;
     }
@@ -279,14 +332,24 @@ async function handleRequest(
   sendJson(res, 404, { status: "not_found", path });
 }
 
+/** 保留原有默认游标语义，确保磁盘和内存读取使用一致的过滤规则。 */
+function parseAfterSeq(url: URL): number {
+  const afterSeq = Number.parseInt(url.searchParams.get("after_seq") ?? "0", 10);
+  return Number.isNaN(afterSeq) ? 0 : afterSeq;
+}
+
+/** 在监听前回收过期缓冲，避免新请求读到即将被清理的数据。 */
 async function main(): Promise<void> {
   const config = loadConfig();
   const resolved = await resolveModel(config);
+  const runEvents = new RunEventStore(config.dataDir);
+  runEvents.cleanup();
   const ctx: RuntimeContext = {
     config,
     resolved,
     sessions: new SessionRegistry(config.dataDir || process.cwd()),
     runs: new RunRegistry(),
+    runEvents,
   };
 
   const server = createServer((req, res) => {

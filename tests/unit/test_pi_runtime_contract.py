@@ -391,6 +391,35 @@ def test_turn_prompt_requires_injected_content() -> None:
 
 
 @pytest.mark.asyncio
+async def test_wait_run_returns_archived_events_for_reconciliation(monkeypatch: pytest.MonkeyPatch) -> None:
+    """归档仅证明有历史事件，即使轮询期限已到也应直接返回待核查。"""
+    from unittest.mock import AsyncMock, call
+
+    from service.agentService.driver.piRuntimeClient import PiRuntimeClient
+
+    client = PiRuntimeClient("http://127.0.0.1:1", "x" * 16)
+    events = [{"seq": 1}, {"seq": 2}, {"seq": 3}]
+    request = AsyncMock(side_effect=[{"status": "ARCHIVED", "event_count": 3}, {"events": events}])
+    monkeypatch.setattr(client, "_request", request)
+
+    # 零秒期限让旧逻辑立即抛超时，回归测试无需等待真实的轮询间隔。
+    result = await client.wait_run("job-11-a1", timeout_seconds=0)
+
+    assert result.run_id == "job-11-a1"
+    assert result.status == "NEEDS_RECONCILIATION"
+    assert result.business_completed is False
+    assert result.events == events
+    assert result.error and all(
+        hint in result.error for hint in ("运行时已重启", "原运行终态不可知", "人工核查", "避免重试")
+    )
+    # 只查一次状态，再按常规接口从头取事件，不等待后续状态变化。
+    assert request.await_args_list == [
+        call("GET", "/internal/v1/runs/job-11-a1"),
+        call("GET", "/internal/v1/runs/job-11-a1/events?after_seq=0"),
+    ]
+
+
+@pytest.mark.asyncio
 async def test_timeout_triggers_abort(monkeypatch: pytest.MonkeyPatch) -> None:
     """等待超时必须主动中止运行时。
 

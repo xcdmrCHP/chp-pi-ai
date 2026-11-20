@@ -271,7 +271,8 @@ P0.5 细化：`task_runs` 是一次实际 Pi 调用的运行记录，`task_attem
 | 2 | 租约 + `task_runs`：认领时在同一事务里落记录，并加待核查闸门 | **已完成** |
 | 3 | 工具回执迁库：`piToolBridgeService` 内存表换 DB | **已完成** |
 | 4 | `run_events` 落库：Python 按游标拉取、批量写库、缺口检测 | **已完成** |
-| 5 | `task_effects` | **暂不接入**：先确定各业务操作的稳定身份，逐类接入 |
+| 5 | Node 侧事件本地持久化缓冲 + Python 确认（ack） | **已完成** |
+| 6 | `task_effects` | **暂不接入**：先确定各业务操作的稳定身份，逐类接入 |
 
 已接线：`pi_sessions`、`agent_run_leases`、`task_runs`、`tool_invocations`、`run_events`。
 未接线：`task_effects`（任务级副作用账本）。工具调用的**运行上下文**
@@ -279,10 +280,29 @@ P0.5 细化：`task_runs` 是一次实际 Pi 调用的运行记录，`task_attem
 `tool_invocations` 的状态判断，因此需要人工核查。
 
 `run_events` 的写入方是 Python，Node 只生成事件与分配序号：数据库保持单一写入方，
-迁移与事务语义不至于分裂。能力边界要记清——**Python 轮询只能保证已拉到手的事件不丢，
-无法恢复 Node 崩溃前尚未拉取的事件**（运行时事件缓冲在内存）。要做到后者，需要
-Node 侧先落本地持久化缓冲，属于下一阶段。实现上：运行期间每 200ms 增量拉取，
-结束时 `_drain()` 追平并对照运行时的 `event_count` 给出 `complete`，不完整时记 warning。
+迁移与事务语义不至于分裂。实现上：运行期间每 200ms 增量拉取，结束时 `_drain()` 追平
+并对照运行时的 `event_count` 给出 `complete`，不完整时记 warning。
+
+**Node 侧已补本地持久化缓冲**（`pi-runtime/src/runs/runEventStore.ts`）：事件产生即
+同步追加到 `${dataDir}/run-events/<runId>.jsonl`，落盘失败只记 stderr、**不跳过该事件**
+（跳过会在 seq 上留洞）。配套三处协议：
+
+| 接口 | 行为 |
+|------|------|
+| `GET /runs/{id}/events` | run 不在内存时从磁盘回放 |
+| `GET /runs/{id}` | 不在内存但盘上有数据 → `200 {status:"ARCHIVED", archived:true, event_count}` |
+| `POST /runs/{id}/events/ack` | Python 确认后可裁剪/删除；运行中的 run 只裁剪不删文件 |
+
+Python 只在 `complete` 为真时才 ack；不完整时保留缓冲并记 warning。旧版运行时没有该
+端点时 ack 失败降级为 warning，不影响已完成的结算。启动时清理 7 天前的缓冲。
+
+`ARCHIVED` 必须映射成 `NEEDS_RECONCILIATION` 而不是继续轮询或当成失败：Node 重启后
+已经忘了那个 run 的真实终态，它可能成功、可能失败、可能已产生副作用。按超时或失败处理
+都会走向重试，而重试正是要防的事。
+
+**残余风险（已知未关闭）**：缓冲被 ack 清理之后、Python 把待核查结果写入账本之前，
+如果 Python 进程崩溃，重启后同一 job 仍可能被重新执行。窗口很窄（一次 DB 写），
+但没有结构性消除——要彻底关闭需要让"确认清理"与"待核查入账"变成一个原子事实。
 
 事件表刻意不继承 `DbModelBase`：基类带 `updated_at`，而事件是**不可变的**，多一个
 永远不该变的列会让人误以为事件可以修改。
