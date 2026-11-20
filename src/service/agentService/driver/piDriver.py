@@ -275,6 +275,12 @@ class PiAgentDriver(AgentDriver):
         try:
             await self._settle(job, result)
         finally:
+            # 只有终态结算路径才确认事件；异常等待路径在上面的 except 中直接退出，绝不 ack。
+            try:
+                await collector.confirm()
+            except Exception:
+                # 不能让清理确认异常覆盖 _settle 抛出的业务异常或阻断宿主收尾。
+                logger.exception("[PI] 事件落库确认异常: run_id=%s", run_id)
             # 无论成功失败都关闭宿主侧的 active turn：
             # Pi 的工具结果不经过 host 循环，不打 ROOM_TURN_FINISH，不补这一条
             # 之后每一轮都会被当成"续跑上一轮"而不再注入新消息。

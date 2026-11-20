@@ -23,8 +23,10 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 import service.ormService as ormService
-from dal.db import gtRunEventManager
+from constants import TaskRunStatus
+from dal.db import gtRunEventManager, gtTaskRunManager
 from model.dbModel.gtRunEvent import GtRunEvent
+from model.dbModel.gtTaskRun import GtTaskRun
 from service.agentService.driver.piRuntimeClient import PiRuntimeClient, PiRuntimeError
 from service.piRunEventService import RunEventCollector
 from tests.base import ServiceTestCase
@@ -161,10 +163,23 @@ class TestRunEventCollector(ServiceTestCase):
 
     async def _reset(self) -> None:
         await GtRunEvent.delete().aio_execute()
+        await GtTaskRun.delete().aio_execute()
+
+    async def _set_run_status(self, status: TaskRunStatus) -> None:
+        """为确认测试建立账本记录，明确区分运行中与已终态。"""
+        await gtTaskRunManager.create_pending(
+            run_id="job-1-a1", job_id=1, job_attempt_no=1, agent_id=1, team_id=1, lease_epoch=1,
+        )
+        if status == TaskRunStatus.RUNNING:
+            # 非终态必须经真实状态迁移构造，防止仅靠事件完整就提前清理缓冲。
+            await gtTaskRunManager.mark_running("job-1-a1", session_id=None)
+        else:
+            # 通过账本接口落终态，让确认测试覆盖实际持久化前置条件。
+            await gtTaskRunManager.finish("job-1-a1", status=status)
 
     @pytest.mark.asyncio
     async def test_collector_advances_cursor_across_batches(self):
-        """两批事件依次落库，游标从 0 推进到 3。"""
+        """两批事件依次落库，终态写入后才允许确认清理。"""
         await self._reset()
         client = _FakeClient([[_event(1), _event(2)], [_event(3)]], expected=3)
         collector = RunEventCollector(client=client, run_id="job-1-a1")  # type: ignore[arg-type]
@@ -177,7 +192,13 @@ class TestRunEventCollector(ServiceTestCase):
         assert summary["persisted"] == 3
         assert summary["complete"] is True
         assert summary["gap_detected"] is False
-        assert summary["acked"] is True
+        assert summary["acked"] is False
+        assert client.ack_calls == []
+
+        await self._set_run_status(TaskRunStatus.SUCCEEDED)
+        assert await collector.confirm() is True
+        assert collector._summary is not None
+        assert collector._summary["acked"] is True
         assert client.ack_calls == [("job-1-a1", await gtRunEventManager.last_seq("job-1-a1"))]
 
     @pytest.mark.asyncio
@@ -196,6 +217,12 @@ class TestRunEventCollector(ServiceTestCase):
         assert summary["acked"] is False
         assert client.ack_calls == []
 
+        await self._set_run_status(TaskRunStatus.SUCCEEDED)
+        assert await collector.confirm() is False
+        assert collector._summary is not None
+        assert collector._summary["acked"] is False
+        assert client.ack_calls == []
+
     @pytest.mark.asyncio
     async def test_collector_resumes_from_persisted_cursor(self):
         """已经落库 2 条后再启动采集，应从 2 之后拉，而不是从 0 重拉。"""
@@ -210,13 +237,19 @@ class TestRunEventCollector(ServiceTestCase):
         assert client.calls[0] == 2, "首次拉取应带上次落库的游标"
         assert summary["persisted"] == 3
         assert summary["complete"] is True
-        assert summary["acked"] is True
+        assert summary["acked"] is False
+        assert client.ack_calls == []
+
+        await self._set_run_status(TaskRunStatus.SUCCEEDED)
+        assert await collector.confirm() is True
+        assert collector._summary is not None
+        assert collector._summary["acked"] is True
         assert client.ack_calls == [("job-1-a1", 3)]
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("event_count", [0, 2])
     async def test_ack_uses_database_boundary_instead_of_memory_cursor(self, event_count: int):
-        """收尾单独读数据库边界，既覆盖空运行也排除陈旧内存游标。"""
+        """确认时单独读数据库边界，既覆盖空运行也排除陈旧内存游标。"""
         await self._reset()
         await gtRunEventManager.append_batch("job-1-a1", [_event(i) for i in range(1, event_count + 1)])
         client = _FakeClient([], expected=event_count)
@@ -226,7 +259,14 @@ class TestRunEventCollector(ServiceTestCase):
 
         assert summary["persisted"] == event_count
         assert summary["complete"] is True
-        assert summary["acked"] is True
+        assert summary["acked"] is False
+        assert client.ack_calls == []
+
+        await self._set_run_status(TaskRunStatus.SUCCEEDED)
+        assert await collector.confirm() is True
+        assert collector._summary is not None
+        assert collector._summary["acked"] is True
+        assert await gtRunEventManager.last_seq("job-1-a1") == event_count
         assert client.ack_calls == [("job-1-a1", event_count)]
 
     @pytest.mark.asyncio
@@ -239,10 +279,16 @@ class TestRunEventCollector(ServiceTestCase):
             side_effect=PiRuntimeError("POST events/ack 失败: HTTP 404", status_code=404),
         )) as ack, caplog.at_level(logging.WARNING, logger="service.piRunEventService"):
             summary = await collector.finalize()
+            assert summary["acked"] is False
+            ack.assert_not_awaited()
+
+            await self._set_run_status(TaskRunStatus.SUCCEEDED)
+            assert await collector.confirm() is False
 
         ack.assert_awaited_once_with("job-1-a1", 1)
         assert summary["complete"] is True
-        assert summary["acked"] is False
+        assert collector._summary is not None
+        assert collector._summary["acked"] is False
         assert summary["errors"] == 0
         assert any(record.levelno == logging.WARNING and "确认失败" in record.message for record in caplog.records)
         assert not any(record.levelno >= logging.ERROR for record in caplog.records)
@@ -255,10 +301,16 @@ class TestRunEventCollector(ServiceTestCase):
         collector = RunEventCollector(client=client, run_id="job-1-a1")  # type: ignore[arg-type]
         with patch.object(client, "ack_events", new=AsyncMock(return_value={"status": "unknown_run"})) as ack:
             summary = await collector.finalize()
+            assert summary["acked"] is False
+            ack.assert_not_awaited()
+
+            await self._set_run_status(TaskRunStatus.SUCCEEDED)
+            assert await collector.confirm() is False
 
         ack.assert_awaited_once_with("job-1-a1", 1)
         assert summary["complete"] is True
-        assert summary["acked"] is False
+        assert collector._summary is not None
+        assert collector._summary["acked"] is False
 
     @pytest.mark.asyncio
     async def test_archived_run_still_reconciles_and_acks(self):
@@ -273,8 +325,43 @@ class TestRunEventCollector(ServiceTestCase):
 
         assert summary["persisted"] == summary["expected"] == 2
         assert summary["complete"] is True
-        assert summary["acked"] is True
+        assert summary["acked"] is False
+        assert client.ack_calls == []
+
+        await self._set_run_status(TaskRunStatus.SUCCEEDED)
+        assert await collector.confirm() is True
+        assert collector._summary is not None
+        assert collector._summary["acked"] is True
         assert client.ack_calls == [("job-1-a1", 2)]
+
+    @pytest.mark.asyncio
+    async def test_complete_running_run_retains_buffer_until_terminal_status(self, caplog: pytest.LogCaptureFixture):
+        """防止完整事件在 RUNNING 时提前清缓冲，留下崩溃后无终态可核查而重跑副作用的窗口。"""
+        await self._reset()
+        client = _FakeClient([[_event(1)]], expected=1)
+        collector = RunEventCollector(client=client, run_id="job-1-a1")  # type: ignore[arg-type]
+        summary = await collector.finalize()
+        await self._set_run_status(TaskRunStatus.RUNNING)
+
+        assert summary["complete"] is True
+        assert summary["acked"] is False
+        assert client.ack_calls == []
+        task_run = await gtTaskRunManager.get_by_run_id("job-1-a1")
+        assert task_run is not None
+        assert task_run.status == TaskRunStatus.RUNNING
+
+        with caplog.at_level(logging.WARNING, logger="service.piRunEventService"):
+            assert await collector.confirm() is False
+
+        assert collector._summary is not None
+        assert collector._summary["acked"] is False
+        assert client.ack_calls == []
+        assert any(
+            record.levelno == logging.WARNING
+            and "运行尚未落终态" in record.message
+            and "run_id=job-1-a1" in record.message
+            for record in caplog.records
+        )
 
     @pytest.mark.asyncio
     async def test_events_404_stops_background_and_final_drain(self, caplog: pytest.LogCaptureFixture):
@@ -290,6 +377,8 @@ class TestRunEventCollector(ServiceTestCase):
             await asyncio.wait_for(collector._task, timeout=1.0)
             assert await collector.sync() == 0
             summary = await collector.finalize()
+            await self._set_run_status(TaskRunStatus.SUCCEEDED)
+            assert await collector.confirm() is False
 
         fetch.assert_awaited_once_with("job-1-a1", after_seq=0)
         assert summary["complete"] is False
@@ -307,6 +396,8 @@ class TestRunEventCollector(ServiceTestCase):
         collector = RunEventCollector(client=client, run_id="job-1-a1")  # type: ignore[arg-type]
         with caplog.at_level(logging.WARNING, logger="service.piRunEventService"):
             summary = await collector.finalize()
+            await self._set_run_status(TaskRunStatus.SUCCEEDED)
+            assert await collector.confirm() is False
 
         assert summary["expected"] is None
         assert summary["complete"] is False
@@ -322,6 +413,8 @@ class TestRunEventCollector(ServiceTestCase):
         collector = RunEventCollector(client=client, run_id="job-1-a1")  # type: ignore[arg-type]
         with patch.object(gtRunEventManager, "count", new=AsyncMock(side_effect=RuntimeError("database down"))):
             summary = await collector.finalize()
+        await self._set_run_status(TaskRunStatus.SUCCEEDED)
+        assert await collector.confirm() is False
 
         assert summary["complete"] is False
         assert summary["acked"] is False

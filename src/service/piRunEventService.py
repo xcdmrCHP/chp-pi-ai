@@ -18,7 +18,8 @@ import logging
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
-from dal.db import gtRunEventManager
+from constants import TaskRunStatus
+from dal.db import gtRunEventManager, gtTaskRunManager
 
 if TYPE_CHECKING:
     from service.agentService.driver.piRuntimeClient import PiRuntimeClient
@@ -51,6 +52,8 @@ class RunEventCollector:
     gap_detected: bool = False
     #: 采集过程中的异常计数，仅用于日志与诊断。
     errors: int = 0
+    #: 最近一次 finalize 的摘要；confirm 只允许确认这份已完成对账的结果。
+    _summary: dict[str, Any] | None = field(default=None, repr=False)
     _task: asyncio.Task[None] | None = field(default=None, repr=False)
     #: 协作式停止标志。不用 task.cancel()：取消可能落在"已拉取、未写库"之间，
     #: 这一批事件就白拉了（真实运行时还能重拉，但没必要制造这种窗口）。
@@ -171,36 +174,75 @@ class RunEventCollector:
         expected = await self._expected_count()
         # 统计失败时的 0 只是摘要兜底，不能与空运行对账后误删运行时缓冲。
         complete = persisted_known and expected is not None and persisted >= expected
-        acked = False
+        self._summary = {
+            "persisted": persisted,
+            "expected": expected,
+            "complete": complete,
+            "acked": False,
+            "gap_detected": self.gap_detected,
+            "errors": self.errors,
+        }
         if complete:
-            # 条数用于完整性对账，清理边界必须另读数据库最大序号，不能依赖内存游标。
-            try:
-                up_to_seq = await gtRunEventManager.last_seq(self.run_id)
-                acknowledgement = await self.client.ack_events(self.run_id, up_to_seq)
-                acked = acknowledgement.get("status") == "acked"
-                if not acked:
-                    # unknown_run 虽返回 200，仍不代表运行时接受了落库确认。
-                    logger.warning(
-                        "[PI-EVENTS] 运行时未确认事件落库: run_id=%s status=%s",
-                        self.run_id, acknowledgement.get("status"),
-                    )
-            except Exception as exc:
-                # 旧版运行时没有 ack 端点属于正常兼容场景，不影响已经完成的收尾对账。
-                logger.warning("[PI-EVENTS] 事件落库确认失败: run_id=%s error=%s", self.run_id, exc)
+            # 确认延后到运行终态落库之后，由 confirm() 校验账本不变量。
+            logger.info(
+                "[PI-EVENTS] 事件已完成对账，等待运行终态后确认清理: run_id=%s persisted=%d expected=%s",
+                self.run_id, persisted, expected,
+            )
         else:
             # 无法取得期望条数也不能确认完整，必须保留缓冲供后续补拉或人工恢复。
             logger.warning(
                 "[PI-EVENTS] 事件不完整，保留运行时缓冲: run_id=%s persisted=%d expected=%s gap=%s",
                 self.run_id, persisted, expected, self.gap_detected,
             )
-        return {
-            "persisted": persisted,
-            "expected": expected,
-            "complete": complete,
-            "acked": acked,
-            "gap_detected": self.gap_detected,
-            "errors": self.errors,
+        return dict(self._summary)
+
+    async def confirm(self) -> bool:
+        """终态落库后按摘要与账本状态确认运行时清理边界。
+
+        只有完整对账且 `task_runs` 已进入终态才允许 ack；账本查询或 ack 失败只记录日志，
+        不能让清理失败覆盖已经完成的业务结算异常。
+        """
+        summary = self._summary
+        if summary is None:
+            logger.warning("[PI-EVENTS] 尚未完成事件对账，跳过确认: run_id=%s", self.run_id)
+            return False
+        if not summary["complete"]:
+            logger.info("[PI-EVENTS] 事件不完整，跳过确认: run_id=%s", self.run_id)
+            return False
+
+        try:
+            task_run = await gtTaskRunManager.get_by_run_id(self.run_id)
+        except Exception as exc:
+            logger.warning("[PI-EVENTS] 读取运行终态失败，跳过确认: run_id=%s error=%s", self.run_id, exc)
+            return False
+        terminal_statuses = {
+            TaskRunStatus.SUCCEEDED,
+            TaskRunStatus.FAILED,
+            TaskRunStatus.CANCELLED,
+            TaskRunStatus.NEEDS_RECONCILIATION,
         }
+        if task_run is None or task_run.status not in terminal_statuses:
+            status = task_run.status if task_run is not None else None
+            logger.warning("[PI-EVENTS] 运行尚未落终态，跳过确认: run_id=%s status=%s", self.run_id, status)
+            return False
+
+        # 清理边界必须另读数据库最大序号，不能依赖 finalize 时可能陈旧的内存游标。
+        try:
+            up_to_seq = await gtRunEventManager.last_seq(self.run_id)
+            acknowledgement = await self.client.ack_events(self.run_id, up_to_seq)
+            acked = acknowledgement.get("status") == "acked"
+            summary["acked"] = acked
+            if not acked:
+                # unknown_run 虽返回 200，仍不代表运行时接受了落库确认。
+                logger.warning(
+                    "[PI-EVENTS] 运行时未确认事件落库: run_id=%s status=%s",
+                    self.run_id, acknowledgement.get("status"),
+                )
+            return acked
+        except Exception as exc:
+            # 旧版运行时没有 ack 端点属于正常兼容场景，不影响已经完成的终态落库。
+            logger.warning("[PI-EVENTS] 事件落库确认失败: run_id=%s error=%s", self.run_id, exc)
+            return False
 
     async def _drain(self, max_rounds: int = 50) -> int:
         """连续拉取直到没有新事件。
