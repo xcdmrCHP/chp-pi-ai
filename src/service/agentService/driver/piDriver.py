@@ -163,22 +163,13 @@ class PiAgentDriver(AgentDriver):
         if self._client is None:
             raise TogoException("PiAgentDriver 未启动，请先调用 startup()", ERROR_PI_RUN_FAILED)
 
+        # 闸门在消费层（JobConsumer）统一执行，避免驱动/宿主任何 early return 绕过。
+
         prompt = self._build_turn_prompt(job)
         if not prompt:
             # 没有待处理提示词说明本轮无事可做；正常返回，让 job 照常收尾。
             logger.info("[PI] 无待处理提示词，跳过本轮: agent_id=%s, job_id=%s", self.host.gt_agent.id, job.id)
             return
-
-        # 待核查闸门：上一轮停在外副作用不可确认时，**不得**自动再跑一遍。
-        # 现在 job 仍会被记成 FAILED，而 FAILED 属于可认领集合，所以必须在这里挡住，
-        # 否则同一个 job 会被反复认领、反复尝试同一批可能已生效的操作。
-        # 人工处理（核对无副作用）后再放行，见 taskRunService 的说明。
-        if await taskRunService.needs_reconciliation(job.id):
-            raise TogoException(
-                f"上一轮运行停在外副作用待核查，已阻止自动重跑: job_id={job.id}。"
-                f"请先确认外部副作用是否已生效，再人工重新触发",
-                ERROR_PI_RUN_NEEDS_RECONCILIATION,
-            )
 
         run_id = self._build_run_id(job)
         attempt = self._lease_epoch(job)

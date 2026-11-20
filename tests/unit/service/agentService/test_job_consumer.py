@@ -1,12 +1,19 @@
 """JobConsumer 单元测试：测试任务消费逻辑。"""
 import asyncio
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from constants import AgentActivityStatus, AgentActivityType, AgentStatus, ScheduleJobStatus, ScheduleJobType
+from constants import AgentActivityStatus, AgentActivityType, AgentStatus, ScheduleJobStatus, ScheduleJobType, TaskStatus
+from exception import TogoException
 from model.dbModel.gtAgent import GtAgent
+from model.dbModel.gtAgentTask import GtAgentTask
 from model.dbModel.gtScheduleJob import GtScheduleJob
+from service import taskRunService
+from service.agentService import jobConsumer as consumer_module
+from service.agentService.agentTurnRunner import AgentTurnRunner
+from service.agentService.driver import piDriver
 from service.agentService.jobConsumer import JobConsumer
 
 @pytest.fixture
@@ -24,13 +31,156 @@ def mock_turn_runner():
 
 
 @pytest.fixture
-def consumer(mock_gt_agent, mock_turn_runner):
+def reconciliation_gate(monkeypatch):
+    """隔离新增的消费层依赖，避免既有消费测试受真实账本状态影响。"""
+    gate = AsyncMock(return_value=False)
+    monkeypatch.setattr(taskRunService, "needs_reconciliation", gate)
+    return gate
+
+
+@pytest.fixture
+def consumer(mock_gt_agent, mock_turn_runner, reconciliation_gate):
     with patch("service.agentService.jobConsumer.AgentTurnRunner", return_value=mock_turn_runner):
         with patch("service.agentService.jobConsumer.agentActivityService") as mock_activity_svc:
             mock_activity_svc.add_activity = AsyncMock()
             c = JobConsumer(gt_agent=mock_gt_agent, system_prompt="test")
             c._mock_activity_service = mock_activity_svc
             yield c
+
+
+@pytest.fixture
+def single_job_queue(consumer, mock_gt_agent, monkeypatch):
+    """保留单个 job 的最终状态与写入记录，防止失败后又被覆盖为完成。"""
+    job = GtScheduleJob(
+        id=401,
+        agent_id=mock_gt_agent.id,
+        job_type=ScheduleJobType.ROOM_MESSAGE,
+        status=ScheduleJobStatus.PENDING,
+        task_data={"room_id": 1},
+    )
+
+    async def claim_job(job_id, previous_status, next_status):
+        """校验消费层认领条件，避免用不匹配的 job 假装完成状态流转。"""
+        assert job_id == job.id
+        assert previous_status == job.status
+        job.status = next_status
+        return job
+
+    async def update_job(job_id, status, error_message=None):
+        """同步持有对象，确保断言覆盖最终状态而非仅检查中途调用。"""
+        assert job_id == job.id
+        job.status = status
+        job.error_message = error_message
+
+    fetch = AsyncMock(side_effect=[job, None])
+    claim = AsyncMock(side_effect=claim_job)
+    update = AsyncMock(side_effect=update_job)
+    manager = consumer_module.gtScheduleJobManager
+    monkeypatch.setattr(manager, "get_first_unfinished_job", fetch)
+    monkeypatch.setattr(manager, "transition_job_status", claim)
+    monkeypatch.setattr(manager, "update_job_status", update)
+    monkeypatch.setattr(manager, "has_consumable_job", AsyncMock(return_value=False))
+    monkeypatch.setattr(consumer, "_check_and_schedule_collaboration_tasks", AsyncMock())
+    return SimpleNamespace(job=job, fetch=fetch, claim=claim, update=update)
+
+
+@pytest.mark.asyncio
+async def test_consume_reconciliation_blocks_before_turn(
+    consumer, mock_turn_runner, reconciliation_gate, single_job_queue, monkeypatch,
+):
+    """待核查必须在宿主入口前失败，并保留人工核对提示及结构化错误码。"""
+    reconciliation_gate.return_value = True
+    errors = []
+
+    def capture_error(error_message, error_code):
+        """消费循环会吞掉业务异常，保留真实异常以核验文本之外的错误码。"""
+        error = TogoException(error_message, error_code)
+        errors.append(error)
+        return error
+
+    monkeypatch.setattr(consumer_module, "TogoException", capture_error)
+
+    await consumer.consume()
+
+    job = single_job_queue.job
+    reconciliation_gate.assert_awaited_once_with(job.id)
+    assert job.status == ScheduleJobStatus.FAILED
+    assert "待核查" in job.error_message or "核对" in job.error_message
+    single_job_queue.update.assert_awaited_once_with(
+        job.id, ScheduleJobStatus.FAILED, error_message=job.error_message,
+    )
+    assert len(errors) == 1
+    assert errors[0].error_code == piDriver.ERROR_PI_RUN_NEEDS_RECONCILIATION
+    assert errors[0].error_message == job.error_message
+    mock_turn_runner.run_task_turn.assert_not_called()
+    assert consumer.status == AgentStatus.FAILED
+    single_job_queue.fetch.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_consume_reconciliation_blocks_todo_without_attention(
+    consumer, mock_gt_agent, reconciliation_gate, single_job_queue, monkeypatch,
+):
+    """防止闸门退回驱动或宿主复核门之后，使无需处理的 TODO_TASK 被误标完成。"""
+    job = single_job_queue.job
+    job.job_type = ScheduleJobType.TODO_TASK
+    job.task_data = {"agent_task_id": 42}
+    agent_task = GtAgentTask(id=42, assignee_id=mock_gt_agent.id, reviewer_id=2, status=TaskStatus.DONE)
+    runner = AgentTurnRunner(gt_agent=mock_gt_agent, system_prompt="test")
+    needs_attention = MagicMock(return_value=False)
+    get_task = AsyncMock(return_value=agent_task)
+    host_loop = AsyncMock()
+    driver_turn = AsyncMock()
+    monkeypatch.setattr(runner, "_needs_task_attention", needs_attention)
+    monkeypatch.setattr(runner, "_run_turn_loop", host_loop)
+    monkeypatch.setattr(runner.driver, "run_task_turn", driver_turn)
+    monkeypatch.setattr(consumer_module.gtAgentTaskManager, "get_task", get_task)
+    monkeypatch.setattr(consumer_module.taskService, "claim_task", AsyncMock())
+    reconciliation_gate.return_value = True
+
+    # 先确认真实宿主确实会提前返回，防止错误的测试前置条件掩盖闸门移位。
+    await runner.run_task_turn(job)
+    needs_attention.assert_called_once_with(agent_task)
+    get_task.assert_awaited_once_with(42)
+    host_loop.assert_not_called()
+    driver_turn.assert_not_called()
+    needs_attention.reset_mock()
+    get_task.reset_mock()
+    run_turn = AsyncMock(wraps=runner.run_task_turn)
+    monkeypatch.setattr(runner, "run_task_turn", run_turn)
+    monkeypatch.setattr(consumer, "_turn_runner", runner)
+
+    await consumer.consume()
+
+    reconciliation_gate.assert_awaited_once_with(job.id)
+    assert job.status == ScheduleJobStatus.FAILED
+    assert job.status != ScheduleJobStatus.COMPLETED
+    single_job_queue.update.assert_awaited_once_with(
+        job.id, ScheduleJobStatus.FAILED, error_message=job.error_message,
+    )
+    run_turn.assert_not_called()
+    needs_attention.assert_not_called()
+    get_task.assert_not_called()
+    host_loop.assert_not_called()
+    driver_turn.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_consume_reconciliation_clear_runs_turn_once(
+    consumer, mock_turn_runner, reconciliation_gate, single_job_queue,
+):
+    """正常账本状态仍须完成一轮消费，防止闸门把所有任务一并拒绝。"""
+    reconciliation_gate.return_value = False
+
+    await consumer.consume()
+
+    job = single_job_queue.job
+    reconciliation_gate.assert_awaited_once_with(job.id)
+    mock_turn_runner.run_task_turn.assert_awaited_once_with(job)
+    single_job_queue.update.assert_awaited_once_with(job.id, ScheduleJobStatus.COMPLETED)
+    assert job.status == ScheduleJobStatus.COMPLETED
+    assert consumer.status == AgentStatus.IDLE
+    assert single_job_queue.fetch.await_count == 2
 
 
 @pytest.mark.asyncio

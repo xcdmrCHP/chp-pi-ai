@@ -7,12 +7,13 @@ import logging
 from typing import Awaitable, Callable
 
 from constants import ScheduleJobStatus, AgentStatus, AgentActivityType, AgentActivityStatus, MessageBusTopic, ScheduleJobType
+from exception import TogoException
 from model.dbModel.gtAgent import GtAgent
 from model.dbModel.gtScheduleJob import GtScheduleJob
 from dal.db import gtAgentTaskManager, gtScheduleJobManager
-from service import messageBus, agentActivityService, taskService
+from service import messageBus, agentActivityService, taskService, taskRunService
 from service.agentService.agentTurnRunner import AgentTurnRunner
-from service.agentService.driver import AgentDriverConfig
+from service.agentService.driver import AgentDriverConfig, piDriver
 from util import assertUtil, asyncUtil
 
 logger = logging.getLogger(__name__)
@@ -189,6 +190,14 @@ class JobConsumer:
             logger.info(f"开始执行任务: {self.gt_agent.name}(agent_id={self.gt_agent.id}), job_id={claimed_job.id}")
 
             try:
+                # 闸门约束的是这个 job 能不能跑，必须在消费层统一执行：TODO_TASK 无需处理、
+                # 房间无新消息等路径会在宿主中提前返回，放在驱动里只能挡住部分执行路径。
+                if await taskRunService.needs_reconciliation(claimed_job.id):
+                    raise TogoException(
+                        f"上一轮运行的外部副作用待核查，已阻止自动重跑: job_id={claimed_job.id}。"
+                        "请先核对上一轮外部副作用是否已生效，再人工重新触发",
+                        piDriver.ERROR_PI_RUN_NEEDS_RECONCILIATION,
+                    )
                 await self._turn_runner.run_task_turn(claimed_job)
             except asyncio.CancelledError:
                 if not self._cancel_requested:

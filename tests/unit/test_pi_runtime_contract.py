@@ -126,6 +126,152 @@ def test_turn_prompt_ignores_non_user_and_empty_content() -> None:
     assert driver._build_turn_prompt(_make_job()) == ""
 
 
+@pytest.fixture
+def consumer_without_work(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch):
+    """保留真实宿主的两条空转路径，替换存储与运行时以验证消费边界。"""
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, Mock
+
+    from constants import RoomState, ScheduleJobStatus, ScheduleJobType, TaskStatus
+    from exception import TogoException
+    from model.dbModel.gtAgent import GtAgent
+    from model.dbModel.gtAgentTask import GtAgentTask
+    from service.agentService import jobConsumer as consumer_module
+
+    consumer = consumer_module.JobConsumer(gt_agent=GtAgent(id=7, name="unit-agent"), system_prompt="测试")
+    runner = consumer._turn_runner
+    runner.driver = _make_driver([])
+    runner.run_task_turn = AsyncMock(wraps=runner.run_task_turn)
+    driver_call = AsyncMock(wraps=runner.driver.run_task_turn)
+    monkeypatch.setattr(runner.driver, "run_task_turn", driver_call)
+    prompt_builder = Mock(wraps=runner.driver._build_turn_prompt)
+    monkeypatch.setattr(runner.driver, "_build_turn_prompt", prompt_builder)
+    job = _make_job()
+    job.job_type = getattr(ScheduleJobType, request.param)
+    job.status = ScheduleJobStatus.RUNNING
+    job.task_data = {"agent_task_id": 42, "room_id": 1}
+    # DONE 任务由真实复核门判定无需处理，避免仅靠模拟 runner 的返回值掩盖回归。
+    agent_task = GtAgentTask(id=42, assignee_id=7, reviewer_id=8, status=TaskStatus.DONE)
+    assert runner._needs_task_attention(agent_task) is False
+    get_task = AsyncMock(return_value=agent_task)
+    monkeypatch.setattr(consumer_module.gtAgentTaskManager, "get_task", get_task)
+    # 房间替身只提供空消息路径需要的接口，确保该分支也不会进入驱动。
+    room = SimpleNamespace(room_id=1, name="空房间", state=RoomState.IDLE, handle_finish_request=AsyncMock())
+    monkeypatch.setattr(consumer_module.taskService, "claim_task", AsyncMock())
+    monkeypatch.setattr("service.agentService.agentTurnRunner.roomService.get_room", lambda room_id: room)
+    monkeypatch.setattr(runner, "collect_room_messages", AsyncMock(return_value=0))
+    monkeypatch.setattr(runner, "_wake_next_turn_if_unread", AsyncMock())
+    monkeypatch.setattr(consumer, "_check_and_schedule_collaboration_tasks", AsyncMock())
+    manager = consumer_module.gtScheduleJobManager
+    fetch = AsyncMock(side_effect=[job, None])
+    update = AsyncMock()
+    monkeypatch.setattr(manager, "get_first_unfinished_job", fetch)
+    monkeypatch.setattr(manager, "update_job_status", update)
+    gate = AsyncMock()
+    monkeypatch.setattr(consumer_module.taskRunService, "needs_reconciliation", gate)
+    exception_factory = Mock(wraps=TogoException)
+    monkeypatch.setattr(consumer_module, "TogoException", exception_factory)
+    return SimpleNamespace(
+        consumer=consumer, runner=runner, job=job, gate=gate, update=update, fetch=fetch,
+        get_task=get_task, driver_call=driver_call, prompt_builder=prompt_builder,
+        exception_factory=exception_factory,
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("consumer_without_work", ["ROOM_MESSAGE", "TODO_TASK"], indirect=True)
+@pytest.mark.parametrize("job_status", ["PENDING", "FAILED", "RUNNING"])
+async def test_pending_reconciliation_blocks_turn_without_prompt(
+    consumer_without_work, job_status: str, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+) -> None:
+    """所有可消费状态都应在宿主空转前失败，不能把待核查账本覆盖成成功。"""
+    import logging
+    from unittest.mock import AsyncMock
+
+    from constants import AgentStatus, ScheduleJobStatus
+    from service.agentService import jobConsumer as consumer_module
+    from service.agentService.driver import piDriver as pi_driver_module
+
+    case = consumer_without_work
+    case.job.status = getattr(ScheduleJobStatus, job_status)
+    claim = AsyncMock(return_value=case.job)
+    monkeypatch.setattr(consumer_module.gtScheduleJobManager, "transition_job_status", claim)
+    case.gate.return_value = True
+
+    with caplog.at_level(logging.INFO):
+        await case.consumer.consume()
+
+    case.gate.assert_awaited_once_with(case.job.id)
+    case.update.assert_awaited_once()
+    assert case.update.await_args.args == (case.job.id, ScheduleJobStatus.FAILED)
+    error_message = case.update.await_args.kwargs["error_message"]
+    assert "待核查" in error_message
+    assert "副作用" in error_message
+    assert "先核对上一轮外部副作用是否已生效" in error_message
+    assert "人工重新触发" in error_message
+    case.exception_factory.assert_called_once_with(error_message, pi_driver_module.ERROR_PI_RUN_NEEDS_RECONCILIATION)
+    assert case.consumer.status == AgentStatus.FAILED
+    case.fetch.assert_awaited_once()
+    case.runner.run_task_turn.assert_not_called()
+    case.get_task.assert_not_awaited()
+    case.driver_call.assert_not_called()
+    case.prompt_builder.assert_not_called()
+    assert "无待处理提示词，跳过本轮" not in caplog.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("consumer_without_work", ["ROOM_MESSAGE", "TODO_TASK"], indirect=True)
+async def test_turn_without_prompt_returns_when_reconciliation_is_clear(consumer_without_work) -> None:
+    """放行后真实宿主仍可通过任务终态或房间空消息正常完成，且无需进入驱动。"""
+    from constants import AgentStatus, ScheduleJobStatus, ScheduleJobType
+
+    case = consumer_without_work
+    case.gate.return_value = False
+
+    await case.consumer.consume()
+
+    case.gate.assert_awaited_once_with(case.job.id)
+    case.runner.run_task_turn.assert_awaited_once_with(case.job)
+    case.update.assert_awaited_once_with(case.job.id, ScheduleJobStatus.COMPLETED)
+    assert case.consumer.status == AgentStatus.IDLE
+    case.exception_factory.assert_not_called()
+    case.driver_call.assert_not_called()
+    # 对照组必须真实走到任务读取，证明 DONE 的复核分支确实参与了验证。
+    if case.job.job_type == ScheduleJobType.TODO_TASK:
+        case.get_task.assert_awaited_once_with(42)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("job_type", ["ROOM_MESSAGE", "TODO_TASK"])
+async def test_driver_without_prompt_skips_without_ledger_check(
+    job_type: str, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+) -> None:
+    """驱动保留空提示词语义，闸门只能由消费层维护，避免两份规则逐渐分叉。"""
+    import logging
+    from unittest.mock import AsyncMock, Mock
+
+    from constants import ScheduleJobType
+    from service.agentService.driver import piDriver as pi_driver_module
+
+    driver = _make_driver([])
+    job = _make_job()
+    job.job_type = getattr(ScheduleJobType, job_type)
+    assert driver._build_turn_prompt(job) == ""
+    monkeypatch.setattr(driver, "_client", object())
+    gate = AsyncMock(return_value=True)
+    monkeypatch.setattr(pi_driver_module.taskRunService, "needs_reconciliation", gate)
+    prompt_builder = Mock(wraps=driver._build_turn_prompt)
+    monkeypatch.setattr(driver, "_build_turn_prompt", prompt_builder)
+
+    with caplog.at_level(logging.INFO, logger=pi_driver_module.__name__):
+        result = await driver.run_task_turn(job, 0)
+
+    assert result is None
+    gate.assert_not_awaited()
+    prompt_builder.assert_called_once_with(job)
+    assert "无待处理提示词，跳过本轮" in caplog.text
+
+
 @pytest.fixture(autouse=True)
 def _stub_activity(monkeypatch: pytest.MonkeyPatch):
     """替换活动记录：它需要真实 GtAgent，单测只关心结算判定。"""
