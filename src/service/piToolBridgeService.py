@@ -310,9 +310,25 @@ async def execute_tool(
         )
 
     if verdict == gtToolInvocationManager.CLAIM_LEDGER_ERROR:
-        # 账本不可用：退回进程内幂等，不让数据库问题阻断所有工具。
+        # 账本不可用时不能一概放行：没有回执就无法判断"是否已经执行过"，
+        # 对有副作用的工具继续执行等于在数据库故障期间放弃幂等保证 ——
+        # 重放会重复发消息、重复跑命令。这类工具必须失败闭合。
+        # 只读工具没有副作用，放行只是少了一次审计记录，可接受。
+        if tool_name in _FAIL_CLOSED_TOOLS:
+            logger.error(
+                "[PI] 账本不可用，拒绝有副作用的工具调用: run_id=%s call_id=%s tool=%s",
+                run_id, tool_call_id, tool_name,
+            )
+            return PiToolResult(
+                status="rejected",
+                completed=False,
+                result_text="",
+                message=(
+                    f"运行账本不可用，无法保证该操作只执行一次，已拒绝: {tool_name}/{tool_call_id}"
+                ),
+            )
         logger.error(
-            "[PI] 工具回执写库失败，退回进程内幂等: run_id=%s call_id=%s tool=%s",
+            "[PI] 工具回执写库失败，仅只读工具放行: run_id=%s call_id=%s tool=%s",
             run_id, tool_call_id, tool_name,
         )
 
@@ -361,6 +377,10 @@ _EXTERNAL_EFFECT_TOOLS = frozenset({
     "container_bash",
     "container_write_file",
 })
+
+#: 账本不可用必须失败闭合的工具：有外部副作用的，加上会改动业务状态的收尾工具。
+#: `finish_action` 虽不发外部请求，但它把任务状态往前推，重复接受会让"已完成"被记两次。
+_FAIL_CLOSED_TOOLS = _EXTERNAL_EFFECT_TOOLS | {_FINISH_TOOL_NAME}
 
 
 def _result_to_payload(outcome: PiToolResult) -> dict[str, Any]:

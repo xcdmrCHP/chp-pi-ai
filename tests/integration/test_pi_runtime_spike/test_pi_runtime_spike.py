@@ -40,6 +40,30 @@ pytestmark = pytest.mark.skipif(
 )
 
 
+@pytest.fixture(autouse=True)
+def _stub_tool_ledger(monkeypatch: pytest.MonkeyPatch):
+    """把工具回执账本降级成"总是首次认领"。
+
+    本文件验证的是驱动与运行时的协议，不启动数据库；而账本不可用时**有副作用的工具
+    会被失败闭合拒绝**（刻意的安全行为）。不替换的话，这里会因为"没有数据库"
+    而拒绝执行工具，测不到协议本身。账本行为由 `tests/integration/test_tool_invocation_ledger`
+    覆盖。
+    """
+    from service import piToolBridgeService
+
+    class _Recorder:
+        id = 1
+
+    async def fake_claim(**kwargs):
+        return _Recorder(), piToolBridgeService.gtToolInvocationManager.CLAIM_STARTED, "digest"
+
+    async def fake_finish(invocation_id, *, status, result=None):
+        return None
+
+    monkeypatch.setattr(piToolBridgeService.gtToolInvocationManager, "claim", fake_claim)
+    monkeypatch.setattr(piToolBridgeService.gtToolInvocationManager, "finish", fake_finish)
+
+
 def _free_port() -> int:
     """向内核要一个空闲端口，避免并行跑测试时端口冲突。"""
     with socket.socket() as sock:

@@ -24,6 +24,7 @@ from constants import AgentActivityStatus, AgentActivityType, OpenaiApiRole, Sch
 from exception import TogoException
 from model.dbModel.gtScheduleJob import GtScheduleJob
 from service import agentActivityService, piSessionService, piToolBridgeService, taskRunService
+from service.piRunEventService import RunEventCollector
 
 from .base import AgentDriver, AgentDriverConfig, AgentDriverHost, AgentTurnSetup
 from .piRuntimeClient import PiRuntimeClient, PiRunResult
@@ -180,10 +181,36 @@ class PiAgentDriver(AgentDriver):
             )
 
         run_id = self._build_run_id(job)
-        lease_epoch = self._lease_epoch(job)
+        attempt = self._lease_epoch(job)
         task_data = job.task_data or {}
         room_id = task_data.get("room_id")
-        # 先登记业务上下文，运行时的工具回调才有归属可查。
+
+        # 先认领租约，再登记工具上下文：**代次必须只有一个来源**。
+        # 之前向 Node 与工具桥传的是 `pi_attempt`（job 的 JSON 字段），而账本里
+        # 真实的租约代次由 `agent_run_leases` 递增产生，两者不保证相等 ——
+        # 结果是工具回调按一个数字校验、租约按另一个数字接管，旧执行者可能通过校验。
+        outcome = await taskRunService.claim(
+            job,
+            agent_id=self.host.gt_agent.id,
+            team_id=self._team_id,
+            run_id=run_id,
+            job_attempt_no=attempt,
+        )
+        if outcome.reason == taskRunService.BUSY:
+            # 另一个执行者正持有该 Agent 的租约。继续跑会让两边同时对同一个 Agent
+            # 产生副作用，租约本身就失去意义；抛错让 job 走 FAILED，等下次触发再说。
+            raise TogoException(
+                f"Agent 正在其它执行者上运行，已跳过本轮: agent_id={self.host.gt_agent.id}",
+                ERROR_PI_AGENT_BUSY,
+            )
+
+        # 账本可用时以数据库代次为准；账本不可用（ledger_error）才回退到 attempt，
+        # 否则一次数据库抖动会让所有带副作用的工具被拒。
+        lease_epoch = (
+            outcome.claim.lease_epoch if outcome.claim is not None else attempt
+        )
+
+        # 登记业务上下文，运行时的工具回调才有归属可查。
         # job_type 与 agent_task_id 必须一并传：`finish_action` 靠它们判断协作任务，
         # 缺失时会把「任务还没做完」的收尾误判为合法结束。
         piToolBridgeService.register_run(
@@ -202,20 +229,6 @@ class PiAgentDriver(AgentDriver):
             session_mode, scope_key = self._session_scope(job)
             # 经服务层取会话：它除了向运行时申请，还会把"该作用域当前用哪个会话"
             # 同步进账本（迁移 0023 的 pi_sessions），使映射在重启/索引丢失后仍有据可查。
-            outcome = await taskRunService.claim(
-                job,
-                agent_id=self.host.gt_agent.id,
-                team_id=self._team_id,
-                run_id=run_id,
-                job_attempt_no=lease_epoch,
-            )
-            if outcome.reason == taskRunService.BUSY:
-                # 另一个执行者正持有该 Agent 的租约。继续跑会让两边同时对同一个 Agent
-                # 产生副作用，租约本身就失去意义；抛错让 job 走 FAILED，等下次触发再说。
-                raise TogoException(
-                    f"Agent 正在其它执行者上运行，已跳过本轮: agent_id={self.host.gt_agent.id}",
-                    ERROR_PI_AGENT_BUSY,
-                )
             session_ref = await piSessionService.ensure_session(
                 self._client,
                 agent_id=self.host.gt_agent.id,
@@ -234,7 +247,19 @@ class PiAgentDriver(AgentDriver):
                 lease_epoch=lease_epoch,
                 backend_base_url=self._backend_base_url,
             )
-            result = await self._client.wait_run(run_id, timeout_seconds=_RUN_TIMEOUT_SECONDS)
+            # 事件采集在运行期间就开始：只在结束后一次性拉取，会让"运行中崩溃"
+            # 连已经产生的事件都留不下来。采集中途出错不影响运行本身。
+            collector = RunEventCollector(client=self._client, run_id=run_id)
+            await collector.start()
+            try:
+                result = await self._client.wait_run(run_id, timeout_seconds=_RUN_TIMEOUT_SECONDS)
+            finally:
+                summary = await collector.finalize()
+                logger.info(
+                    "[PI] 事件落库: run_id=%s persisted=%s expected=%s complete=%s gap=%s",
+                    run_id, summary["persisted"], summary["expected"],
+                    summary["complete"], summary["gap_detected"],
+                )
         except Exception:
             # 等待超时/中断时必须主动让运行时停下：否则 Node 里的循环还在跑，
             # 而下面 finally 已经清掉了工具上下文，后续工具调用只会全部被拒，

@@ -230,6 +230,20 @@ class PiRuntimeClient:
             error=status_payload.get("error"),
         )
 
+    async def fetch_events(self, run_id: str, *, after_seq: int = 0) -> dict[str, Any]:
+        """按游标拉取事件增量。
+
+        单独暴露而不是只在 `wait_run` 里用：事件采集是持续进行的，
+        与"运行是否结束"无关（结束前也该把已产生的事件落库）。
+        """
+        return await self._request(
+            "GET", f"/internal/v1/runs/{run_id}/events?after_seq={int(after_seq)}"
+        )
+
+    async def fetch_run_status(self, run_id: str) -> dict[str, Any]:
+        """读取运行状态与 `event_count`，用于事件完整性对账。"""
+        return await self._request("GET", f"/internal/v1/runs/{run_id}")
+
     async def abort_run(self, run_id: str, reason: str) -> dict[str, Any]:
         """请求中止运行；是否已产生副作用由调用方结合事件判定。"""
         return await self._request("POST", f"/internal/v1/runs/{run_id}/abort", {"reason": reason})

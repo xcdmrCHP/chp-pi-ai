@@ -270,11 +270,28 @@ P0.5 细化：`task_runs` 是一次实际 Pi 调用的运行记录，`task_attem
 | 1 | `pi_sessions` 双写：运行时决定会话，Python 把结果同步进账本 | **已完成** |
 | 2 | 租约 + `task_runs`：认领时在同一事务里落记录，并加待核查闸门 | **已完成** |
 | 3 | 工具回执迁库：`piToolBridgeService` 内存表换 DB | **已完成** |
+| 4 | `run_events` 落库：Python 按游标拉取、批量写库、缺口检测 | **已完成** |
+| 5 | `task_effects` | **暂不接入**：先确定各业务操作的稳定身份，逐类接入 |
 
-已接线：`pi_sessions`、`agent_run_leases`、`task_runs`、`tool_invocations`。
-仍未接线：`run_events`（事件仍只在运行时内存）、`task_effects`（任务级副作用账本
-尚无写入方）。工具调用的**运行上下文**（run → agent/房间/租约）仍在进程内存，
-重启后未结算的调用只能靠 `tool_invocations` 的状态判断，因此需要人工核查。
+已接线：`pi_sessions`、`agent_run_leases`、`task_runs`、`tool_invocations`、`run_events`。
+未接线：`task_effects`（任务级副作用账本）。工具调用的**运行上下文**
+（run → agent/房间/租约）仍在进程内存，重启后未结算的调用只能靠
+`tool_invocations` 的状态判断，因此需要人工核查。
+
+`run_events` 的写入方是 Python，Node 只生成事件与分配序号：数据库保持单一写入方，
+迁移与事务语义不至于分裂。能力边界要记清——**Python 轮询只能保证已拉到手的事件不丢，
+无法恢复 Node 崩溃前尚未拉取的事件**（运行时事件缓冲在内存）。要做到后者，需要
+Node 侧先落本地持久化缓冲，属于下一阶段。实现上：运行期间每 200ms 增量拉取，
+结束时 `_drain()` 追平并对照运行时的 `event_count` 给出 `complete`，不完整时记 warning。
+
+事件表刻意不继承 `DbModelBase`：基类带 `updated_at`，而事件是**不可变的**，多一个
+永远不该变的列会让人误以为事件可以修改。
+
+`task_effects` 暂不接入的理由与 `effect_key` 的所有权：工具参数相同不等于同一业务操作
+（同一房间发两条相同内容的消息可能是合法的），因此 `effect_key` 必须由**产生业务意图
+的服务**定义（任务通知用 `task_id + 类型 + 目标`、消息投递用预先持久的 `message_intent_id`），
+`tool_invocations.effect_key` 只作为参数指纹**记录不拦截**。事先无法确定稳定身份的
+工具（`container_bash`、任意写文件）不做跨 Run 去重。
 
 第 2 步的两处实现在驱动层而不是 `JobConsumer`，理由与后果都要记明：
 

@@ -141,6 +141,30 @@ def _stub_activity(monkeypatch: pytest.MonkeyPatch):
     return recorded
 
 
+@pytest.fixture(autouse=True)
+def _stub_ledger(monkeypatch: pytest.MonkeyPatch):
+    """把工具回执账本降级成"总是首次认领"。
+
+    本文件测的是协议与结算判定，不启动数据库；而账本不可用时**有副作用的工具会被
+    失败闭合拒绝**（这是刻意的安全行为）。若不替换，这些用例会因为"数据库没起"
+    而拒绝执行，测不到它们真正关心的东西。账本本身的行为由
+    `tests/integration/test_tool_invocation_ledger` 覆盖。
+    """
+    from service import piToolBridgeService
+
+    class _Recorder:
+        id = 1
+
+    async def fake_claim(**kwargs):
+        return _Recorder(), piToolBridgeService.gtToolInvocationManager.CLAIM_STARTED, "digest"
+
+    async def fake_finish(invocation_id, *, status, result=None):
+        return None
+
+    monkeypatch.setattr(piToolBridgeService.gtToolInvocationManager, "claim", fake_claim)
+    monkeypatch.setattr(piToolBridgeService.gtToolInvocationManager, "finish", fake_finish)
+
+
 @pytest.mark.asyncio
 async def test_settle_rejects_success_without_business_signal() -> None:
     """运行成功但业务未完成时必须抛错，不能让 job 被标为 COMPLETED。"""

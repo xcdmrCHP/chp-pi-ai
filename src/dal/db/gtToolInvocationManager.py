@@ -42,6 +42,19 @@ def args_hash(args: dict[str, object]) -> str:
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
+def _verdict_for(existing: GtToolInvocation, digest: str) -> str:
+    """按既有记录判定本次认领的结论（冲突 / 可重放 / 不可重放）。"""
+    if existing.args_hash and existing.args_hash != digest:
+        # 同一个调用 id 换了参数：这是异常重放，不是合法重试。
+        return CLAIM_CONFLICT
+    if existing.effect_status == EffectStatus.SUCCEEDED:
+        return CLAIM_DUPLICATE
+    # PENDING / UNKNOWN / FAILED：结果不可信或未确认，不允许再执行一次。
+    # FAILED 也走这里的原因：无法区分"业务明确失败"与"执行到一半失败"，
+    # 一律交给人工核查比自动重试安全。
+    return CLAIM_UNRESOLVED
+
+
 async def claim(
     *,
     run_id: str,
@@ -52,39 +65,47 @@ async def claim(
 ) -> tuple[GtToolInvocation | None, str, str]:
     """登记一次工具调用的意图，返回 (记录, 结论, 参数哈希)。
 
-    结论含义见模块文档。`ledger_error` 表示账本不可用：调用方应退回进程内幂等表，
-    而不是让所有工具调用失败。
-    """
-    digest = args_hash(args)
-    try:
-        existing = await GtToolInvocation.aio_get_or_none(
-            (GtToolInvocation.run_id == run_id)
-            & (GtToolInvocation.tool_call_id == tool_call_id)
-        )
-        if existing is not None:
-            if existing.args_hash and existing.args_hash != digest:
-                # 同一个调用 id 换了参数：这是异常重放，不是合法重试。
-                return existing, CLAIM_CONFLICT, digest
-            if existing.effect_status == EffectStatus.SUCCEEDED:
-                return existing, CLAIM_DUPLICATE, digest
-            # PENDING / UNKNOWN / FAILED：结果不可信或未确认，不允许再执行一次。
-            # FAILED 也走这里的原因：无法区分"业务明确失败"与"执行到一半失败"，
-            # 一律交给人工核查比自动重试安全。
-            return existing, CLAIM_UNRESOLVED, digest
+    **用"先插入、撞唯一键再读"而不是"先查再插"**：后者在并发下两个请求可以同时
+    查到"不存在"，然后都去执行业务，唯一索引只能挡住第二次插入，挡不住第二次执行。
+    插入成功才代表"本次由我执行"，这是唯一的原子认领点。
 
-        record = GtToolInvocation(
-            run_id=run_id,
-            tool_call_id=tool_call_id,
-            tool_name=tool_name,
-            args_hash=digest,
-            effect_status=EffectStatus.PENDING,
-            effect_key=effect_key,
-            started_at=datetime.datetime.now(),
-        )
+    结论含义见模块文档。`ledger_error` 表示账本不可用：调用方对**有副作用的工具**
+    必须拒绝（不能把内存缓存当作数据库故障时的安全替代），对只读工具可以继续。
+    """
+    from peewee import IntegrityError
+
+    digest = args_hash(args)
+    record = GtToolInvocation(
+        run_id=run_id,
+        tool_call_id=tool_call_id,
+        tool_name=tool_name,
+        args_hash=digest,
+        effect_status=EffectStatus.PENDING,
+        effect_key=effect_key,
+        started_at=datetime.datetime.now(),
+    )
+    try:
         await record.aio_save(force_insert=True)
         return record, CLAIM_STARTED, digest
+    except IntegrityError:
+        # 唯一键冲突：别人已经认领过。读回来按状态判定，绝不能再执行一次。
+        try:
+            existing = await _get_quietly(run_id, tool_call_id)
+        except Exception:
+            return None, CLAIM_LEDGER_ERROR, digest
+        if existing is None:
+            # 冲突却读不到：状态不可判定，按"不可重放"处理，宁可拒绝也不重复执行。
+            return None, CLAIM_UNRESOLVED, digest
+        return existing, _verdict_for(existing, digest), digest
     except Exception:
         return None, CLAIM_LEDGER_ERROR, digest
+
+
+async def _get_quietly(run_id: str, tool_call_id: str) -> GtToolInvocation | None:
+    """读回既有记录；独立成函数便于在冲突分支里单独包异常。"""
+    return await GtToolInvocation.aio_get_or_none(
+        (GtToolInvocation.run_id == run_id) & (GtToolInvocation.tool_call_id == tool_call_id)
+    )
 
 
 async def finish(
