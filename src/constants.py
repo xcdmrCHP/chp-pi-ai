@@ -411,6 +411,12 @@ class TaskAttemptStatus(EnhanceEnum):
     NEEDS_RECONCILIATION = auto()  # 外部副作用未知，必须人工核查
 
 
+class ReconciliationResolution(EnhanceEnum):
+    """人工核查待核查运行后的处置方式。"""
+    NO_EFFECT_RETRY = auto()        # 确认未产生外部副作用，允许重跑
+    EFFECT_CONFIRMED_DONE = auto()  # 确认副作用已生效，任务就此结束
+
+
 class TaskRunStatus(EnhanceEnum):
     """一次 Pi 运行的结束状态；名字与运行时返回的 status 一一对应。"""
     QUEUED               = auto()
@@ -421,6 +427,10 @@ class TaskRunStatus(EnhanceEnum):
     FAILED               = auto()
     CANCELLED            = auto()
     NEEDS_RECONCILIATION = auto()
+
+
+# 待核查解除请求不满足当前运行状态时使用；防止误把普通运行静默标记为已核查。
+ERROR_RECONCILIATION_NOT_RESOLVABLE = "reconciliation_not_resolvable"
 
 
 class EffectStatus(EnhanceEnum):

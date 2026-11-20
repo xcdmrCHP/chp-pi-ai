@@ -272,7 +272,9 @@ P0.5 细化：`task_runs` 是一次实际 Pi 调用的运行记录，`task_attem
 | 3 | 工具回执迁库：`piToolBridgeService` 内存表换 DB | **已完成** |
 | 4 | `run_events` 落库：Python 按游标拉取、批量写库、缺口检测 | **已完成** |
 | 5 | Node 侧事件本地持久化缓冲 + Python 确认（ack） | **已完成** |
-| 6 | `task_effects` | **暂不接入**：先确定各业务操作的稳定身份，逐类接入 |
+| 6 | 事件确认延后到运行终态落库之后 | **已完成** |
+| 7 | 待核查的人工解除通道（含迁移 0024） | **已完成** |
+| 8 | `task_effects` | **暂不接入**：先确定各业务操作的稳定身份，逐类接入 |
 
 已接线：`pi_sessions`、`agent_run_leases`、`task_runs`、`tool_invocations`、`run_events`。
 未接线：`task_effects`（任务级副作用账本）。工具调用的**运行上下文**
@@ -300,9 +302,36 @@ Python 只在 `complete` 为真时才 ack；不完整时保留缓冲并记 warni
 已经忘了那个 run 的真实终态，它可能成功、可能失败、可能已产生副作用。按超时或失败处理
 都会走向重试，而重试正是要防的事。
 
-**残余风险（已知未关闭）**：缓冲被 ack 清理之后、Python 把待核查结果写入账本之前，
-如果 Python 进程崩溃，重启后同一 job 仍可能被重新执行。窗口很窄（一次 DB 写），
-但没有结构性消除——要彻底关闭需要让"确认清理"与"待核查入账"变成一个原子事实。
+**确认清理的顺序被反转了**：原先 `finalize()` 里 ack（删 Node 缓冲），之后才由
+`_settle()` 写运行终态。中间崩溃就会出现"缓冲已删、账本没有待核查记录"，同一个 job
+被重跑，而上一轮可能已产生副作用。
+
+现在 `finalize()` 只做停止/追平/对账，`confirm()` 才 ack，且 `confirm()` 有两个条件：
+`complete` 为真 **且** 账本里该 run 已在终态（`SUCCEEDED/FAILED/CANCELLED/NEEDS_RECONCILIATION`）。
+调用顺序是 `finalize()` → `_settle()` → `finally: confirm()`。
+
+副作用是把失败模式从"重复副作用"换成"缓冲滞留"：若在写终态与 ack 之间崩溃，
+Node 缓冲会留着，由 7 天清理兜底——多占一点磁盘，不会重复执行。
+
+**待核查原来是一条死路**：闸门会永久阻止该 job，但系统里没有任何解除动作，
+错误文案让人"核对后再人工重试"，却不存在这个入口。迁移 0024 给 `task_runs` 加了
+`reconciliation_resolution` / `reconciliation_note` / `reconciled_by` / `reconciled_at`，
+闸门条件改为"最近一次 run 是 `NEEDS_RECONCILIATION` **且未解除**"。
+
+解除分两种语义，因为后续动作相反：
+
+| 结论 | 后续动作 | 理由 |
+|------|----------|------|
+| `NO_EFFECT_RETRY` | 推进 `pi_attempt`，job 保持 FAILED 等下次触发 | 确认副作用未生效。**必须换代次**：`run_id = job-{id}-a{attempt}`，不换会命中运行时 `duplicate/ARCHIVED`，刚解开又弹回待核查 |
+| `EFFECT_CONFIRMED_DONE` | job 置 `COMPLETED`，不推进代次 | 确认副作用已生效、任务就此了结，再跑就是重复执行 |
+
+入口是 `POST /schedule_jobs/<id>/reconciliation.json`，走 `BaseHandler.prepare()` 的
+既有 token 鉴权。docstring 明确写着"这是人工解除通道，调用方必须已核对副作用"，
+防止被当成自动重试的捷径。
+
+实测（真实服务）：把一条 run 置为待核查、job 置 FAILED 后调解除接口 →
+四列与操作者写入账本、`pi_attempt` 从 1 变 2、重复解除被拒（`reconciliation_not_resolvable`）；
+随后触发消费，生成的是 `job-130-a2`（新代次）并 `SUCCEEDED`，闸门没有再拦。
 
 事件表刻意不继承 `DbModelBase`：基类带 `updated_at`，而事件是**不可变的**，多一个
 永远不该变的列会让人误以为事件可以修改。

@@ -13,14 +13,16 @@ Agent 级串行目前由每个 Agent 一个消费协程保证，账本租约在�
 
 from __future__ import annotations
 
+import datetime
 import logging
 import os
 import socket
 from dataclasses import dataclass
 from typing import Any
 
-from constants import TaskRunStatus
-from dal.db import gtAgentRunLeaseManager, gtRoomManager, gtTaskRunManager, gtTeamManager
+from constants import ERROR_RECONCILIATION_NOT_RESOLVABLE, ReconciliationResolution, ScheduleJobStatus, TaskRunStatus
+from dal.db import gtAgentRunLeaseManager, gtRoomManager, gtScheduleJobManager, gtTaskRunManager, gtTeamManager
+from exception import TogoException
 from model.dbModel.base import atomic
 from model.dbModel.gtScheduleJob import GtScheduleJob
 
@@ -184,10 +186,81 @@ def to_run_status(runtime_status: str) -> TaskRunStatus:
 
 
 async def needs_reconciliation(job_id: int) -> bool:
-    """该 job 上一次运行是否停在待核查；用于挡住无人工介入的重复认领。"""
+    """该 job 上一次运行是否停在待核查；用于挡住无人工介入的重复认领。
+
+    账本不可用时按"否"处理：不能凭空断言需要核查，否则一次数据库抖动会让所有 job 跑不动。
+    这个失败默认是有意的取舍 —— 前提是闸门本身仍被消费层调用（见 `JobConsumer`）。
+    """
     try:
         return await gtTaskRunManager.needs_reconciliation(job_id)
     except Exception:
-        # 账本不可用时不能凭空断言"需要核查"，否则所有 job 都跑不动。
         logger.exception("[PI] 待核查判定失败（按否处理）: job_id=%s", job_id)
         return False
+
+
+async def resolve_reconciliation(
+    job_id: int,
+    *,
+    resolution: ReconciliationResolution,
+    note: str,
+    resolved_by: str = "",
+) -> str:
+    """人工解除待核查闸门；调用方必须已核对外部副作用，不能把它当自动重试捷径。
+
+    ``NO_EFFECT_RETRY`` 只确认未产生副作用并推进 Pi 代次，供后续人工触发新运行；
+    ``EFFECT_CONFIRMED_DONE`` 确认副作用已经生效并结束 job。两种路径都写完整审计字段。
+    """
+    if not isinstance(resolution, ReconciliationResolution):
+        raise TogoException(
+            "待核查解除方式无效，必须使用 ReconciliationResolution",
+            ERROR_RECONCILIATION_NOT_RESOLVABLE,
+        )
+
+    async with atomic():
+        latest = await gtTaskRunManager.get_latest_for_job(job_id)
+        if (
+            latest is None
+            or latest.status != TaskRunStatus.NEEDS_RECONCILIATION
+            or latest.reconciled_at is not None
+        ):
+            raise TogoException(
+                f"job_id={job_id} 最近一次运行不是待核查或已经解除，拒绝重复解除",
+                ERROR_RECONCILIATION_NOT_RESOLVABLE,
+            )
+
+        job = await gtScheduleJobManager.get_job(job_id)
+        if job is None:
+            raise TogoException(
+                f"job_id={job_id} 不存在，无法解除待核查",
+                ERROR_RECONCILIATION_NOT_RESOLVABLE,
+            )
+
+        now = datetime.datetime.now()
+        updated = await gtTaskRunManager.resolve_reconciliation(
+            latest.run_id,
+            resolution=resolution.name,
+            note=note,
+            reconciled_by=resolved_by,
+            reconciled_at=now,
+        )
+        if not updated:
+            # 防止并发人工操作把同一条记录解除两次而返回成功。
+            raise TogoException(
+                f"job_id={job_id} 待核查解除状态已变化，拒绝重复解除",
+                ERROR_RECONCILIATION_NOT_RESOLVABLE,
+            )
+
+        if resolution == ReconciliationResolution.NO_EFFECT_RETRY:
+            task_data = dict(job.task_data or {})
+            raw_attempt = task_data.get("pi_attempt", 1)
+            try:
+                current_attempt = max(1, int(raw_attempt))
+            except (TypeError, ValueError):
+                current_attempt = 1
+            # 必须换 run_id；仅放开闸门会再次命中旧 run 的 duplicate/ARCHIVED 幂等分支。
+            task_data["pi_attempt"] = current_attempt + 1
+            await gtScheduleJobManager.update_job_task_data(job_id, task_data)
+        else:
+            await gtScheduleJobManager.update_job_status(job_id, ScheduleJobStatus.COMPLETED)
+
+    return latest.run_id

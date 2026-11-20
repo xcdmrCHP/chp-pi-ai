@@ -120,6 +120,40 @@ async def needs_reconciliation(job_id: int) -> bool:
 
     用它挡住重复认领，而不是给 `schedule_jobs` 加新状态：新增枚举会牵动前端展示、
     迁移与历史数据，而这里要表达的只是"先别自动再跑一遍"。
+
+    已人工解除（`reconciled_at` 非空）的运行不再阻断：解除通道记录的是
+    "人已经核对过副作用"这个事实，闸门必须认它，否则解除就没有意义。
     """
     latest = await get_latest_for_job(job_id)
-    return latest is not None and latest.status == TaskRunStatus.NEEDS_RECONCILIATION
+    return (
+        latest is not None
+        and latest.status == TaskRunStatus.NEEDS_RECONCILIATION
+        and latest.reconciled_at is None
+    )
+
+
+async def resolve_reconciliation(
+    run_id: str,
+    *,
+    resolution: str,
+    note: str,
+    reconciled_by: str,
+    reconciled_at: datetime.datetime,
+) -> bool:
+    """原子写入待核查解除审计字段，返回是否仍命中可解除状态。"""
+    updated = await (
+        GtTaskRun
+        .update(
+            reconciliation_resolution=resolution,
+            reconciliation_note=note,
+            reconciled_by=reconciled_by,
+            reconciled_at=reconciled_at,
+        )
+        .where(
+            GtTaskRun.run_id == run_id,
+            GtTaskRun.status == TaskRunStatus.NEEDS_RECONCILIATION,
+            GtTaskRun.reconciled_at.is_null(True),  # type: ignore[attr-defined]
+        )
+        .aio_execute()
+    )
+    return updated > 0

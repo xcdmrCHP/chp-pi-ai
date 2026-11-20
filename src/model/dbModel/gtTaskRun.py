@@ -46,6 +46,11 @@ class GtTaskRun(DbModelBase):
     error_category:      str | None                    = peewee.CharField(null=True)
     started_at:          datetime.datetime | None      = peewee.DateTimeField(null=True)
     finished_at:         datetime.datetime | None      = peewee.DateTimeField(null=True)
+    # 解除记录只由人工核查通道写入，NULL 表示待核查仍未解除。
+    reconciliation_resolution: str | None       = peewee.TextField(null=True)
+    reconciliation_note: str | None             = peewee.TextField(null=True)
+    reconciled_by: str | None                   = peewee.TextField(null=True)
+    reconciled_at: datetime.datetime | None     = peewee.DateTimeField(null=True)
 
     class Meta:
         table_name = "task_runs"
