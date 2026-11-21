@@ -181,12 +181,6 @@ class JobConsumer:
             else:
                 claimed_job = job  # 已经是 RUNNING，直接使用
 
-            # 认领置位（D5=(a)）：执行人认领协作任务时，系统把 TODO → IN_PROGRESS（同事务写系统事件，不唤醒）
-            if claimed_job.job_type == ScheduleJobType.TODO_TASK:
-                agent_task_id = (claimed_job.task_data or {}).get("agent_task_id")
-                if agent_task_id:
-                    await self._claim_collaboration_task(agent_task_id)
-
             logger.info(f"开始执行任务: {self.gt_agent.name}(agent_id={self.gt_agent.id}), job_id={claimed_job.id}")
 
             try:
@@ -198,6 +192,13 @@ class JobConsumer:
                         "请先核对上一轮外部副作用是否已生效，再人工重新触发",
                         piDriver.ERROR_PI_RUN_NEEDS_RECONCILIATION,
                     )
+
+                # 闸门通过后才认领置位；被拦下的 job 不应改变任务状态，否则会留下无人执行的在途任务。
+                if claimed_job.job_type == ScheduleJobType.TODO_TASK:
+                    agent_task_id = (claimed_job.task_data or {}).get("agent_task_id")
+                    if agent_task_id:
+                        await self._claim_collaboration_task(agent_task_id)
+
                 await self._turn_runner.run_task_turn(claimed_job)
             except asyncio.CancelledError:
                 if not self._cancel_requested:

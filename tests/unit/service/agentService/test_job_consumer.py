@@ -118,6 +118,41 @@ async def test_consume_reconciliation_blocks_before_turn(
 
 
 @pytest.mark.asyncio
+async def test_consume_reconciliation_blocks_before_claiming_todo(
+    consumer, mock_gt_agent, mock_turn_runner, reconciliation_gate, single_job_queue, monkeypatch,
+):
+    """待核查的 job 必须保持协作任务为 TODO，避免留下无人执行的在途任务。"""
+    agent_task = GtAgentTask(id=42, assignee_id=mock_gt_agent.id, status=TaskStatus.TODO)
+    job = single_job_queue.job
+    job.job_type = ScheduleJobType.TODO_TASK
+    job.task_data = {"agent_task_id": agent_task.id}
+    reconciliation_gate.return_value = True
+
+    async def claim_task(assignee_id, agent_task_id):
+        """模拟真实认领的状态副作用，使错误的调用顺序可被状态断言捕获。"""
+        assert assignee_id == agent_task.assignee_id
+        assert agent_task_id == agent_task.id
+        agent_task.status = TaskStatus.IN_PROGRESS
+
+    claim = AsyncMock(side_effect=claim_task)
+    monkeypatch.setattr(consumer_module.taskService, "claim_task", claim)
+
+    await consumer.consume()
+
+    reconciliation_gate.assert_awaited_once_with(job.id)
+    assert job.status == ScheduleJobStatus.FAILED
+    assert "请先核对上一轮外部副作用是否已生效，再人工重新触发" in job.error_message
+    single_job_queue.update.assert_awaited_once_with(
+        job.id, ScheduleJobStatus.FAILED, error_message=job.error_message,
+    )
+    claim.assert_not_called()
+    assert agent_task.status == TaskStatus.TODO
+    mock_turn_runner.run_task_turn.assert_not_called()
+    assert consumer.status == AgentStatus.FAILED
+    single_job_queue.fetch.assert_awaited_once()
+
+
+@pytest.mark.asyncio
 async def test_consume_reconciliation_blocks_todo_without_attention(
     consumer, mock_gt_agent, reconciliation_gate, single_job_queue, monkeypatch,
 ):
