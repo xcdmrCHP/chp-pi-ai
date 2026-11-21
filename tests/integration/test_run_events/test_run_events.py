@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import asyncio
+import datetime
 import logging
 import os
 import sys
@@ -27,8 +28,10 @@ from constants import TaskRunStatus
 from dal.db import gtRunEventManager, gtTaskRunManager
 from model.dbModel.gtRunEvent import GtRunEvent
 from model.dbModel.gtTaskRun import GtTaskRun
+from service import funcToolService
 from service.agentService.driver.piRuntimeClient import PiRuntimeClient, PiRuntimeError
 from service.piRunEventService import RunEventCollector
+from service.piRunEventQueryService import query_run_events
 from tests.base import ServiceTestCase
 
 if os.name == "posix" and sys.platform == "darwin":
@@ -121,6 +124,170 @@ class TestRunEventPersistence(ServiceTestCase):
         rows = await gtRunEventManager.list_after("job-1-a1", after_seq=3)
 
         assert [row.seq for row in rows] == [4, 5]
+
+    @pytest.mark.asyncio
+    async def test_query_pages_are_ordered_and_report_cursor(self):
+        """分页按序输出，has_more 与游标准确反映下一页起点。"""
+        await self._reset()
+        await gtRunEventManager.append_batch("job-1-a1", [_event(i) for i in range(1, 5)])
+
+        first = await query_run_events("job-1-a1", limit=2)
+        second = await query_run_events("job-1-a1", after_seq=first["next_after_seq"], limit=2)
+
+        assert [event["seq"] for event in first["events"]] == [1, 2]
+        assert first["has_more"] is True
+        assert first["next_after_seq"] == 2
+        assert [event["seq"] for event in second["events"]] == [3, 4]
+        assert second["has_more"] is False
+        assert second["next_after_seq"] == 4
+        assert first["completeness_status"] == "unknown"
+        assert first["persisted_through_seq"] == 4
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("after_seq", [-1, True, False, 1.0, "1"])
+    async def test_page_rejects_invalid_cursor_types(self, after_seq):
+        """游标必须是非负严格 int，bool 不得作为整数游标接受。"""
+        with pytest.raises(ValueError):
+            await gtRunEventManager.list_page("job-1-a1", after_seq=after_seq)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("limit", [0, -1, True, False, 1.0, "2", 201])
+    async def test_page_rejects_invalid_or_oversized_limits(self, limit):
+        """页大小拒绝非正、非严格整数和超出硬上限的值。"""
+        with pytest.raises(ValueError):
+            await gtRunEventManager.list_page("job-1-a1", limit=limit)
+
+    @pytest.mark.asyncio
+    async def test_empty_page_is_continuous_and_keeps_cursor(self):
+        """空结果保持传入游标且空账本按规则视为连续。"""
+        await self._reset()
+
+        result = await query_run_events("job-1-a1", after_seq=7)
+
+        assert result["events"] == []
+        assert result["has_more"] is False
+        assert result["next_after_seq"] == 7
+        assert result["persisted_through_seq"] == 0
+        assert result["ledger_sequence_status"] == "continuous"
+        assert result["completeness_status"] == "unknown"
+
+    @pytest.mark.asyncio
+    async def test_gap_is_reported_without_claiming_completeness(self):
+        """直接构造缺口验证聚合状态保守标记，同时完整性始终未知。"""
+        await self._reset()
+        # 写入服务会拦截缺口，直接用异步模型构造异常账本以验证查询的防御行为。
+        for seq, event_type in ((1, "run.agent_start"), (3, "run.agent_end")):
+            record = GtRunEvent(run_id="job-1-a1", seq=seq, event_type=event_type, payload_json={})
+            await record.aio_save(force_insert=True)
+
+        result = await query_run_events("job-1-a1")
+
+        assert result["ledger_sequence_status"] == "gap_detected"
+        assert result["persisted_through_seq"] == 3
+        assert result["completeness_status"] == "unknown"
+
+    @pytest.mark.asyncio
+    async def test_projection_removes_sensitive_fields_and_unknown_events(self):
+        """消息正文、调用 ID、原因、错误与未知事件负载均不进入投影。"""
+        await self._reset()
+        await gtRunEventManager.append_batch("job-1-a1", [
+            {**_event(1, "run.message_end"), "payload": {
+                "role": "assistant", "text": "secret message", "toolCallId": "call-secret",
+                "sessionRef": "session-secret", "path": "/private/file", "error": "secret error",
+            }},
+            {**_event(2, "run.tool_end"), "payload": {
+                "toolName": "finish_action", "toolCallId": "call-secret", "isError": True,
+                "error": "secret", "reason": "private",
+            }},
+            {**_event(3, "run.failed"), "payload": {"error": "secret", "stage": "private"}},
+            {**_event(4, "run.future_secret_event"), "payload": {"text": "secret", "path": "/private"}},
+        ])
+
+        result = await query_run_events("job-1-a1")
+        events = result["events"]
+
+        assert events[0]["payload"] == {"role": "assistant"}
+        assert events[1]["payload"] == {"toolName": "finish_action", "isError": True}
+        assert events[2]["payload"] == {}
+        assert events[3]["event_type"] == "run.unknown"
+        assert events[3]["seq"] == 4
+        assert events[3]["payload"] == {}
+        assert set(events[0]) == {"run_id", "seq", "event_type", "occurred_at", "payload"}
+
+    @pytest.mark.asyncio
+    async def test_role_and_tool_names_are_allowlisted(self):
+        """工具服务未启动时仍只认静态注册名，恶意角色与工具名不能进入投影。"""
+        await self._reset()
+        await gtRunEventManager.append_batch("job-1-a1", [
+            {**_event(1, "run.message_start"), "payload": {"role": "attacker", "text": "private"}},
+            {**_event(2, "run.tool_start"), "payload": {"toolName": "not_registered", "toolCallId": "secret"}},
+            {**_event(3, "run.tool_start"), "payload": {"toolName": "container_bash", "toolCallId": "secret"}},
+            {**_event(4, "run.tool_start"), "payload": {"toolName": "list_containers", "toolCallId": "secret"}},
+            {**_event(5, "run.tool_start"), "payload": {"toolName": "finish_action", "toolCallId": "secret"}},
+            {**_event(6, "run.message_start"), "payload": {"role": ["private"]}},
+        ])
+
+        # 模拟服务尚未加载工具，禁止查询依赖动态 schema 或临时初始化注册表。
+        with patch.object(funcToolService, "get_tools", return_value=[]) as get_tools:
+            result = await query_run_events("job-1-a1")
+        get_tools.assert_not_called()
+
+        assert [event["payload"] for event in result["events"]] == [
+            {"role": "unknown"},
+            {},
+            {"toolName": "container_bash"},
+            {"toolName": "list_containers"},
+            {"toolName": "finish_action"},
+            {"role": "unknown"},
+        ]
+
+    @pytest.mark.asyncio
+    async def test_only_bounded_integer_counts_and_safe_booleans_survive(self):
+        """计数拒绝 bool、浮点、负数与超界值，严格 boolean 才能保留。"""
+        await self._reset()
+        await gtRunEventManager.append_batch("job-1-a1", [
+            {**_event(1, "run.turn_end"), "payload": {"toolResultCount": True, "error": "secret"}},
+            {**_event(2, "run.queue_update"), "payload": {"steering": 2, "followUp": 1_000_001, "content": "secret"}},
+            {**_event(3, "run.agent_settled"), "payload": {"aborted": False, "reason": "secret"}},
+        ])
+
+        result = await query_run_events("job-1-a1")
+
+        assert result["events"][0]["payload"] == {}
+        assert result["events"][1]["payload"] == {"steering": 2}
+        assert result["events"][2]["payload"] == {"aborted": False}
+
+    @pytest.mark.asyncio
+    async def test_compaction_only_reports_bounded_runtime_token_counts(self):
+        """仅保留 Node 声明的 token 计数；拒绝无效值且不回显压缩内容。"""
+        await self._reset()
+        await gtRunEventManager.append_batch("job-1-a1", [
+            {**_event(1, "run.compaction_done"), "payload": {
+                "tokensBefore": 1_000_000, "tokensAfter": 0, "summary": "private",
+                "inputTokens": 7, "outputTokens": 5, "messageCount": 2, "aborted": False, "willRetry": True,
+            }},
+            {**_event(2, "run.compaction_done"), "payload": {"tokensBefore": True, "tokensAfter": 9}},
+            {**_event(3, "run.compaction_done"), "payload": {"tokensBefore": 1_000_001, "tokensAfter": -1}},
+            {**_event(4, "run.compaction_done"), "payload": {"tokensBefore": None, "tokensAfter": 1.5}},
+        ])
+
+        result = await query_run_events("job-1-a1")
+
+        assert [event["payload"] for event in result["events"]] == [
+            {"tokensBefore": 1_000_000, "tokensAfter": 0},
+            {"tokensAfter": 9},
+            {},
+            {},
+        ]
+
+    @pytest.mark.asyncio
+    async def test_naive_timestamp_is_null_and_aware_timestamp_is_utc_z(self):
+        """naive 时间不猜时区，aware 时间按 UTC 输出并使用 Z 后缀。"""
+        from service.piRunEventQueryService import _format_occurred_at
+
+        assert _format_occurred_at(datetime.datetime(2026, 1, 1)) is None
+        aware = datetime.datetime(2026, 1, 1, 9, tzinfo=datetime.timezone(datetime.timedelta(hours=9)))
+        assert _format_occurred_at(aware) == "2026-01-01T00:00:00Z"
 
 
 class _FakeClient:

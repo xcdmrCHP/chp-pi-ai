@@ -19,6 +19,8 @@ from __future__ import annotations
 import datetime
 from typing import Any
 
+import peewee
+
 from model.dbModel.base import atomic
 from model.dbModel.gtRunEvent import GtRunEvent
 
@@ -106,6 +108,77 @@ async def list_after(run_id: str, after_seq: int = 0) -> list[GtRunEvent]:
             .aio_execute()
         )
     )
+
+
+#: 诊断查询的默认页大小，控制单次读取的内存与响应体边界。
+DEFAULT_PAGE_SIZE = 50
+#: 诊断查询的硬上限，防止调用方绕过分页一次性拖出整条轨迹。
+MAX_PAGE_SIZE = 200
+
+
+def _validate_page_argument(value: object, *, name: str, minimum: int) -> int:
+    """严格校验分页参数，拒绝 bool 以免其隐式继承 int 造成游标误判。"""
+    if type(value) is not int or value < minimum:  # noqa: E721
+        raise ValueError(f"{name} must be an int >= {minimum}")
+    return value
+
+
+async def list_page(
+    run_id: str,
+    *,
+    after_seq: int = 0,
+    limit: int = DEFAULT_PAGE_SIZE,
+) -> dict[str, Any]:
+    """读取一个有界游标页，并返回序列边界与保守完整性判断。"""
+    after = _validate_page_argument(after_seq, name="after_seq", minimum=0)
+    page_size = _validate_page_argument(limit, name="limit", minimum=1)
+    if page_size > MAX_PAGE_SIZE:
+        # 统一拒绝超限输入，避免截断后调用方误以为拿到了请求的完整页。
+        raise ValueError(f"limit must be <= {MAX_PAGE_SIZE}")
+
+    rows = list(
+        await (
+            GtRunEvent
+            .select()
+            .where((GtRunEvent.run_id == run_id) & (GtRunEvent.seq > after))
+            .order_by(GtRunEvent.seq.asc())  # type: ignore[attr-defined]
+            .limit(page_size + 1)
+            .aio_execute()
+        )
+    )
+    has_more = len(rows) > page_size
+    if has_more:
+        # 多读的一行只用于判断是否还有下一页，绝不泄漏到当前页。
+        rows = rows[:page_size]
+
+    aggregate_rows = list(
+        await (
+            GtRunEvent
+            .select(
+                peewee.fn.MIN(GtRunEvent.seq).alias("minimum_seq"),
+                peewee.fn.MAX(GtRunEvent.seq).alias("maximum_seq"),
+                peewee.fn.COUNT(GtRunEvent.seq).alias("sequence_count"),
+            )
+            .where(GtRunEvent.run_id == run_id)
+            .aio_execute()
+        )
+    )
+    aggregate = aggregate_rows[0] if aggregate_rows else None
+    minimum = getattr(aggregate, "minimum_seq", None)
+    maximum = getattr(aggregate, "maximum_seq", None)
+    sequence_count = int(getattr(aggregate, "sequence_count", 0) or 0)
+    persisted_through = int(maximum or 0)
+    # 空序列连续；非空只在 min=1 且 count=max 时宣称连续，缺口则保守标记。
+    continuous = (
+        sequence_count == 0
+        or (int(minimum or 0) == 1 and sequence_count == persisted_through)
+    )
+    return {
+        "events": rows,
+        "has_more": has_more,
+        "persisted_through_seq": persisted_through,
+        "ledger_sequence_status": "continuous" if continuous else "gap_detected",
+    }
 
 
 async def count(run_id: str) -> int:

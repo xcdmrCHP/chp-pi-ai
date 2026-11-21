@@ -1,7 +1,8 @@
 import inspect
 import json
 import logging
-from typing import Any, Iterable, Optional
+from types import MappingProxyType
+from typing import Any, Callable, Iterable, Mapping, Optional
 
 from pydantic import BaseModel
 
@@ -66,51 +67,57 @@ def build_tools(func_tools: Iterable[FuncTool]) -> list[llmApiUtil.OpenAITool]:
 
 _func_tools: dict[str, FuncTool] = {}
 
+# 用同一份只读定义构建执行注册表和诊断白名单，避免启动顺序或动态状态改变可见名称。
+_FUNC_TOOL_REGISTRY: Mapping[str, Callable[..., Any]] = MappingProxyType({
+    "get_time": get_time,
+    "web_search": web_search,
+    "send_chat_msg": send_chat_msg,
+    "finish_action": finish_action,
+    "get_dept_info": get_dept_info,
+    "get_room_info": get_room_info,
+    "get_agent_info": get_agent_info,
+    "wake_up_agent": wake_up_agent,
+    "start_chat": start_chat,
+    "reload_team": reload_team,
+    "list_role_templates": list_role_templates,
+    "get_role_template": get_role_template,
+    "save_agent": save_agent,
+    "save_dept": save_dept,
+    "delete_dept": delete_dept,
+    "save_room": save_room,
+    "delete_room": delete_room,
+    "save_role_template": save_role_template,
+    "delete_role_template": delete_role_template,
+    "create_task": create_task,
+    "update_task": update_task,
+    "get_task_detail": get_task_detail,
+    "list_task_events": list_task_events,
+    "get_task_event": get_task_event,
+    "list_tasks": list_tasks,
+    "load_skill": load_skill,
+    "memory_list": memory_list,
+    "memory_read": memory_read,
+    "memory_search": memory_search,
+    "memory_create": memory_create,
+    "memory_update": memory_update,
+})
+
+
+def get_registered_func_tool_names() -> tuple[str, ...]:
+    """返回内置函数工具的注册名，不构建工具实例，也不读取运行中的可变注册表。"""
+    return tuple(_FUNC_TOOL_REGISTRY)
+
 
 def load_func_tools() -> dict[str, FuncTool]:
+    """服务启动时按静态定义构建工具实例，避免名称清单与实际注册分叉。"""
     global _func_tools
-    _registry: dict[str, Any] = {
-        "get_time": get_time,
-        "web_search": web_search,
-        "send_chat_msg": send_chat_msg,
-        "finish_action": finish_action,
-        "get_dept_info": get_dept_info,
-        "get_room_info": get_room_info,
-        "get_agent_info": get_agent_info,
-        "wake_up_agent": wake_up_agent,
-        "start_chat": start_chat,
-        "reload_team": reload_team,
-        "list_role_templates": list_role_templates,
-        "get_role_template": get_role_template,
-        "save_agent": save_agent,
-        "save_dept": save_dept,
-        "delete_dept": delete_dept,
-        "save_room": save_room,
-        "delete_room": delete_room,
-        "save_role_template": save_role_template,
-        "delete_role_template": delete_role_template,
-        "create_task": create_task,
-        "update_task": update_task,
-        "get_task_detail": get_task_detail,
-        "list_task_events": list_task_events,
-        "get_task_event": get_task_event,
-        "list_tasks": list_tasks,
-        "load_skill": load_skill,
-        "memory_list": memory_list,
-        "memory_read": memory_read,
-        "memory_search": memory_search,
-        "memory_create": memory_create,
-        "memory_update": memory_update,
-    }
-    _func_tools = {}
-    for name, func in _registry.items():
-        _func_tools[name] = FuncTool(name, func)
+    _func_tools = {name: FuncTool(name, func) for name, func in _FUNC_TOOL_REGISTRY.items()}
     return _func_tools
 
 
-# 容器工具单独一组：只对 TspAgentDriver 暴露（§6.1 生效范围）。
+# 容器工具单独一组：只经由 Pi 驱动暴露（默认工具集不含它们）。
 # 放在这里而不是混进 `load_func_tools` 的注册表，是为了让「默认工具集」保持原样
-# ——`get_tools()` 不带容器工具，Native / Claude SDK 的行为零变化。
+# ——`get_tools()` 不带容器工具，是否暴露由容器可用性与授权单独决定。
 CONTAINER_TOOL_NAMES = (
     "create_container",
     "enter_container",
