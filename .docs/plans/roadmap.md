@@ -365,14 +365,20 @@
 >
 > 已完成两项架构决策：**持久化 Session**（Pi `AgentSession` + JSONL，跨轮记忆与重启恢复
 > 均实测通过）与 **Pi-only 驱动收敛**（删除 native / claude_sdk / tsp，迁移 0022 归一存量）。
-> 代价是容器执行暂不可用，需把容器接进 Pi 工具后恢复。
-> 仍不具备：Session 与租约落库、事件落库与 Web 订阅、并发认领、加急注入、
-> LLM 对话写回项目 history、Worktree / Project / 决策 / 知识 / 自动合并等平台能力。
+> 容器执行已恢复为受控 Docker 工具（默认关闭，无网络 + 资源配额）。
+> 运行账本（迁移 0023/0024）已落地并接线：`pi_sessions` 会话映射（Node 主导、DB 跟随）、
+> `agent_run_leases` Agent 级租约、`task_runs` 运行记录、`tool_invocations` 工具回执、
+> `run_events` 事件落库（Node 侧另有本地缓冲，崩溃后可回放）。
+> 待核查闸门已实施：外部副作用不可确认时阻止自动重试，并提供人工解除通道。
+> Pi-only 调度已按方案 B 实施：全部成员为 `pi` 且运行时就绪时不再要求项目 LLM。
 >
-> 两个待决项（方案已写入
-> [执行契约 §11/§12](../design/2026-11-16-pi-runtime-integration/step4_contract.md)）：
-> 加急（steer）接入预留（等 PR-007 的租约落库后再接）；
-> `Pi-only` 部署被调度闸门拦住（候选方案 B：全部 Agent 均为 pi 驱动时放行）。
+> 仍不具备：事件推送到前端（设计已评审）、`task_effects` 任务级副作用去重（表已建、无写入方）、
+> 会话映射的数据库权威化、加急（steer）注入、LLM 对话写回项目 history，
+> 以及 Worktree / Project / 决策 / 知识 / 自动合并等平台能力。
+>
+> 三项后续设计已评审、尚未实施，见
+> [2026-11-20-ledger-followups](../design/2026-11-20-ledger-followups/)：
+> 运行事件推送、任务副作用身份、会话账本权威化。
 
 把「多 Agent 聊天室 + 协作任务」升级为以项目为中心的多 Agent 开发平台：
 

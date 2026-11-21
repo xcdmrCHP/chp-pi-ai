@@ -109,7 +109,12 @@ python3 tauri/scripts/build_desktop.py [--arch arm64|x86_64] [--action ...]
 会话与驱动：
 
 - 会话由 Pi `SessionManager` 持久化（JSONL，`STORAGE_ROOT/data/pi-sessions/sessions/<agent_id>/`），
-  `agent_id → 会话文件` 的映射在同目录的 `sessions.index.json`。删掉映射等于让所有 Agent 失忆。
+  `agent_id → 会话文件` 的映射在同目录的 `sessions.index.json`。删掉映射等于让所有 Agent 失忆；
+  数据库 `pi_sessions` 另存一份映射（当前是跟随记录，权威化设计见 2026-11-20-ledger-followups）。
+- 运行事件在 Node 侧还有一份本地缓冲：`STORAGE_ROOT/data/pi-sessions/run-events/<run_id>.jsonl`，
+  用于运行时崩溃后回放尚未被 Python 拉走的事件；Python 确认落库后才清理，超过 7 天的残留由启动时清理。
+- 运行账本表（迁移 0023/0024）：`pi_sessions`、`agent_run_leases`、`task_runs`、`task_attempts`、
+  `tool_invocations`、`task_effects`、`run_events`。其中 `task_effects` 目前没有写入方。
 - 本版本只有 `pi` 一个驱动；存量 Agent 由迁移 `0022` 归一。传历史驱动名（native / tsp / claude_sdk）
   会在创建驱动时直接报错。
 - 容器执行：Pi 的命令/文件工具由 `containerExecService` 代理到受控 Docker 容器。

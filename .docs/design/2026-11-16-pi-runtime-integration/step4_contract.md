@@ -175,7 +175,7 @@ Pi 显式覆写为 `False`。取值理由：加急消息目前只写进 host 侧
 
 | 项 | 说明 |
 |----|------|
-| 项目 LLM 配置仍是调度闸门 | 只用 Pi 驱动的部署也必须配置 `llm_providers`，否则调度不开启 |
+| 混合驱动团队仍需项目 LLM | 全部成员都是 `pi` 且运行时就绪时才走 Pi-only 通路（§12）；团队里存在非 `pi` 驱动时仍必须配 `llm_providers`，否则调度不开启 |
 | 模型不调工具时无纠正机制 | 宿主驱动有 `hint_prompt` 重试，Pi 侧只靠系统提示约束；连续不调工具会落到 NEEDS_RECONCILIATION |
 | 对话未写入项目 history | 仅 `send_chat_msg` 的发言落房间消息，LLM 对话本身不入 `agent_history` |
 | 加急（steer）未接线 | `supports_steer=False`，消息按普通消息降级 |

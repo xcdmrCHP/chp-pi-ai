@@ -33,11 +33,20 @@ Team 这一层是总控编排，不直接使用 `restore_team_runtime_state` 这
 | `ChatRoom` | 房间消息 | `room_messages` |
 | `ChatRoom` | `agent_read_index` | `rooms.agent_read_index` |
 | `ChatRoom` | `turn_pos` | `rooms.turn_pos` |
+| Pi 运行 | 会话映射（scope → `session_ref` / 文件 / 代次） | `pi_sessions` + `sessions.index.json` |
+| Pi 运行 | Agent 级执行租约（fencing token） | `agent_run_leases` |
+| Pi 运行 | 每次运行的记录与终态 | `task_runs` |
+| Pi 运行 | 工具调用回执（幂等与副作用状态） | `tool_invocations` |
+| Pi 运行 | 运行事件流 | `run_events`（Node 侧另有本地缓冲） |
 
 说明：
 
 - `Agent` 的 system prompt、driver 配置、工作目录不属于 runtime state，它们来自 Team/Agent 配置
 - `ChatRoom` 的成员列表、房间名、房间类型、初始 topic、`max_turns` 也属于配置，不属于 runtime state
+- **Pi 模式下对话本身不在 `agent_histories`**：完整对话、工具结果与压缩记录由 Pi `SessionManager`
+  写 JSONL（`STORAGE_ROOT/data/pi-sessions/sessions/<agent_id>/`）。`agent_histories` 仍记录宿主侧的
+  turn（房间消息注入、收尾标记），供宿主循环与测试使用。恢复 Pi 会话靠 `session_ref` + 会话文件，
+  不是重放 `agent_histories`。
 
 ---
 

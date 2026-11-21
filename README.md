@@ -151,10 +151,10 @@ Pi Runtime 默认关闭；启用后有以下已知限制，细节见
 
 | 限制 | 影响 |
 |------|------|
-| 调度闸门仍看 `llm_providers` | 只启用 Pi 也必须配一个可用的 LLM 服务，否则调度不开启 |
+| 混合驱动团队仍需项目 LLM | 全部成员为 `pi` 且运行时就绪才走 Pi-only 通路；有非 `pi` 驱动时仍须配 `llm_providers` |
 | 加急（运行中插话）未接线 | 发给 Pi Agent 的加急消息按普通消息降级，并附明确说明 |
 | 对话不写入项目 history | 只有 `send_chat_msg` 的发言落房间消息，模型对话过程不在历史面板 |
-| 租约与工具幂等在内存 | 进程重启后相关运行为待核查，不自动重放副作用（Session 本身已持久化） |
+| 工具运行上下文在内存 | 会话、租约、运行记录、工具回执、事件均已落库；重启后未结算调用需人工核查，不自动重放 |
 | 容器执行需显式开启 | `agent_container.enabled=false` 时工具不暴露；开启后默认不出网、限 1 核/2G/256 进程 |
 | 只有 Pi 一个驱动 | 存量 Agent 由迁移 0022 归一；传旧驱动名会直接报错 |
 | 桌面双架构包体未实测 | Docker 形态已实测；macOS 包只做了脚本与资源布局验证 |
@@ -170,6 +170,7 @@ Pi Runtime 默认关闭；启用后有以下已知限制，细节见
 - [Agent 调度与任务生命周期](.docs/current/04_agent/)
 - [LLM 配置](.docs/current/05_llm/)
 - [Pi Runtime 接入契约](.docs/design/2026-11-16-pi-runtime-integration/step4_contract.md)（含当前限制）
+- [运行账本后续设计](.docs/design/2026-11-20-ledger-followups/)（事件推送 / 任务副作用身份 / 会话账本权威化，均为设计）
 - [路线图与版本状态](.docs/plans/roadmap.md)
 - [版本发布手册](.docs/manual/RELEASE_HANDBOOK.md)
 

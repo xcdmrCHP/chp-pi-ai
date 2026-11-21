@@ -176,13 +176,13 @@ OpenAI function schema，Node 里不再出现任何业务工具名；结束类�
 
 | 项 | 现状 | 归属 |
 |----|------|------|
-| 加急（steer） | `supports_steer=False`，明确降级；接线清单见 step4_contract §11 | 等 PR-007 租约落库 |
-| `Pi-only` 部署 | 仍被调度闸门拦住（看 `llm_providers`）；候选方案 B 见 step4_contract §12 | 待产品决策 |
-| 模型不调工具 | 无纠正机制（宿主有 `hint_prompt` 重试），落到 NEEDS_RECONCILIATION | PR-004 后续 |
-| 对话写入 history | 仅 `send_chat_msg` 的发言落房间消息，LLM 对话不入 `agent_history` | PR-004 后续 |
-| 租约 / 工具幂等落库 | 全在内存，重启需人工核查，不自动重放（Session 已持久化） | PR-007 |
-| 容器执行 | 随 TSP 驱动删除而不可用，待接入 Pi 工具 | 后续工单 |
-| 事件落库 | 运行时内存，未推 WebSocket | PR-004 剩余 |
+| 加急（steer） | `supports_steer=False`，明确降级；接线清单见 step4_contract §11。租约与事件账本已落库，原先的前置条件已满足，剩下的是注入链路本身未接线 | 待接 |
+| `Pi-only` 部署 | **已实施方案 B**：全部成员为 `pi` 且运行时就绪时放行调度（`schedulerService.pi_only_scheduling_ready`）。混合驱动团队仍需项目 LLM | 已完成 |
+| 模型不调工具 | 无纠正机制（宿主有 `hint_prompt` 重试），落到 NEEDS_RECONCILIATION 并由消费层闸门挡住重试 | 待议 |
+| 对话写入 history | 仅 `send_chat_msg` 的发言落房间消息，LLM 对话不入 `agent_history` | 待议 |
+| 会话 / 租约 / 工具回执 / 事件落库 | **已落地**（迁移 0023/0024）：`pi_sessions`、`agent_run_leases`、`task_runs`、`tool_invocations`、`run_events`。仍留在内存的只有工具调用的运行上下文（run → Agent/房间/租约），重启后未结算调用按待核查处理 | 已完成（仅运行上下文待迁） |
+| 容器执行 | **已恢复**：受控 Docker 容器工具（`container_bash` 等），默认关闭、无网络、有资源配额 | 已完成 |
+| 事件推前端 | 事件已落库并可从磁盘缓冲回放，但**尚未推 WebSocket**；设计见 design/2026-11-20-ledger-followups | 待实施 |
 
 ## 对正式工单的影响
 

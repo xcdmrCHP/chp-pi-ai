@@ -4,11 +4,13 @@
 
 ## 目标
 
-把不同 agent 的"执行方式"从核心逻辑中抽离出来，做成可插拔 `driver`，支持：
+把 agent 的"执行方式"从核心逻辑中抽离出来，做成可插拔 `driver`。当前平台**只保留一个实现**：
 
-- 当前的 `native` driver
-- 当前的 `claude_sdk` driver
-- 后续的 `gemini_cli` / `codex_cli` / 其他外部 agent driver
+- `pi`——Pi Agent Runtime（Node sidecar）承载模型对话、工具循环、会话与压缩
+
+历史上并存过 `native` / `claude_sdk` / `tsp` 三套驱动，已全部删除（各自维护一套推理循环与工具桥，
+重复实现且行为分叉）。保留 `AgentDriver` 抽象与 `DriverType` 枚举，是因为抽象本身仍有分层价值，
+不是因为还打算加回其它驱动；传旧驱动名会直接报错，不静默回退。
 
 同时尽量保持以下稳定：
 
@@ -21,7 +23,9 @@
 这里真正变化的不是 Agent 的"身份"，而是 Agent 的"执行策略"。
 
 - `alice`、`bob`、`researcher` 这些差异主要体现在 prompt、model、历史和房间上下文
-- `native`、`claude_sdk`、`gemini_cli` 的差异主要体现在如何执行一轮、如何接入外部系统、如何映射动作
+- 驱动之间的差异体现在"如何执行一轮、如何接入外部系统、如何映射动作"
+- 当前只有一个执行引擎，差异只剩"宿主驱动循环"与"Pi 运行时内部循环"这一种历史对照
+  （见 `tests/support/host_loop_driver.py`：它不是被带回来的旧驱动，而是用于回归业务逻辑的测试替身）
 
 因此更合适的建模方式是：
 
@@ -65,8 +69,8 @@ Agent (facade)
 - `src/service/agentService/core.py`
 - `src/service/agentService/driver/base.py`
 - `src/service/agentService/driver/factory.py`
-- `src/service/agentService/driver/nativeDriver.py`
-- `src/service/agentService/driver/claudeSdkDriver.py`
+- `src/service/agentService/driver/piDriver.py`
+- `pi-runtime/src/`（Node 运行时）
 
 ## 当前接口
 
@@ -77,7 +81,7 @@ Agent (facade)
 ```python
 @dataclass
 class AgentDriverConfig:
-    driver_type: DriverType = DriverType.NATIVE
+    driver_type: DriverType = DriverType.PI
     options: dict[str, Any] = field(default_factory=dict)
 ```
 
@@ -104,9 +108,9 @@ class AgentDriverHost(Protocol):
     async def _execute_tool(self) -> None: ...
 ```
 
-各 driver 对 host 的依赖情况：
+各 driver 对 host 的依赖情况（当前仅 `piDriver` 存活，下表保留作为历史对照）：
 
-| 访问项 | nativeDriver | tspDriver | claudeSdkDriver |
+| 访问项 | nativeDriver（已删） | tspDriver（已删） | claudeSdkDriver（已删） |
 |--------|:---:|:---:|:---:|
 | `host.gt_agent` | — | ✓ | ✓ |
 | `host.system_prompt` | — | — | ✓ |
@@ -114,6 +118,9 @@ class AgentDriverHost(Protocol):
 | `host._history` | — | — | ✓ |
 | `host.tool_registry` | ✓ | ✓ | ✓ |
 | `host._execute_tool()` | — | — | ✓ |
+
+`piDriver` 实际用到的是 `gt_agent`、`agent_workdir` 与 `_history`（读本轮提示词、收尾 active turn）；
+工具循环在 Node 内，因此不需要 `tool_registry` 与 `_execute_tool()`。
 
 这层协议的价值是：
 
@@ -213,7 +220,8 @@ factory 位于 `driver/factory.py`。
 
 - `normalize_driver_config(agent_cfg)`：把配置文件里的 agent 配置归一化成 `AgentDriverConfig`
 - `build_agent_driver(host, driver_config)`：根据 `driver_type` 创建具体 driver 实例
-  （`NATIVE` / `CLAUDE_SDK` / `TSP` / `PI` 四个分支，未知值直接抛错而不是回退默认）
+  （**只认 `PI`**；未知值或已删除的历史驱动名（native / claude_sdk / tsp）直接抛错，
+  不静默回退——静默回退会让“配置没迁移成功”表现为“能跑但行为不对”）
 
 `PI` 分支还需要运行时端点：`agentService/core.py` 的 `_inject_pi_runtime_options`
 在运行时确实就绪时才写入 `runtime_url` / `runtime_token` / `backend_base_url`，
@@ -223,44 +231,9 @@ factory 位于 `driver/factory.py`。
 
 ### 已删除的驱动（历史）
 
-`nativeDriver.py` / `claudeSdkDriver.py` / `tspDriver.py` 已删除。它们各自维护一套推理循环与
-工具桥，Pi-only 之后没有存在价值。业务逻辑仍由 `AgentTurnRunner` 的 host 循环承载，
-测试通过 `tests/support/host_loop_driver.py` 驱动它。
-
-`Native Driver`
-
-文件：`driver/nativeDriver.py`
-
-主要逻辑：
-
-- 使用 host 的 `tool_registry` 获取可用工具
-- 调用 `host._infer(tools)` 执行模型推理
-- 收到 tool_calls 后返回给 TurnRunner 的 `_dispatch_tool_calls()` 处理
-- 检查当前 turn 是否通过 `send_chat_msg` 或 `finish_action` 完成
-- 若某个 step 未产出可执行动作，则按 `turn_setup.max_retries` 注入 reminder 并重试
-
-适合场景：
-
-- 模型接口是 OpenAI-compatible chat completion
-- 工具调用由当前系统 `funcToolService` 统一提供
-
-### Claude SDK Driver
-
-文件：`driver/claudeSdkDriver.py`
-
-主要逻辑：
-
-- 在 `startup()` 中建立持久 Claude SDK 会话
-- 通过 MCP tool 暴露 `send_chat_msg` 和 `finish_action`
-- 每轮把房间增量消息拼成 prompt 发给 SDK
-- 直接调用 `host._execute_tool()` 执行工具
-- 监听 SDK 流式消息
-- 当工具返回表明"本轮结束"后主动 interrupt
-
-适合场景：
-
-- 需要长期会话状态
-- 需要 SDK 自身的 tool / thinking / 多段消息能力
+`nativeDriver.py` / `claudeSdkDriver.py` / `tspDriver.py` 已删除，代码里不再存在。它们各自维护
+一套推理循环与工具桥，Pi-only 之后没有存在价值。业务逻辑仍由 `AgentTurnRunner` 的宿主循环承载，
+测试通过 `tests/support/host_loop_driver.py` 驱动它（测试替身，不是恢复旧驱动）。
 
 ### Pi Agent Driver
 
@@ -269,29 +242,35 @@ factory 位于 `driver/factory.py`。
 主要逻辑：
 
 - 在 `startup()` 中连接 Pi Runtime（Python 拉起并持有 Node 子进程，见 `service/piRuntimeService.py`）
+- 运行前先认领 Agent 级租约（`agent_run_leases`）、落运行记录（`task_runs`），再取会话（`pi_sessions`）
 - `run_task_turn()` 把本轮 prompt 交给运行时，Node 内部完成模型对话与工具循环
 - 工具调用经 `POST /internal/v1/tools/execute` 回到 Python，由 `service/piToolBridgeService.py`
-  执行租约校验、幂等与真实工具（复用 `funcToolService`）
-- 结算要求「运行结束 **且** `finish_action` 被业务侧接受」，否则抛错让 job 标 FAILED
+  执行租约校验、幂等（`tool_invocations`）与真实工具（复用 `funcToolService`）
+- 事件按游标拉取后落 `run_events`；运行终态写入后才确认运行时清理本地缓冲
+- 结算要求「运行结束 **且** `finish_action` 被业务侧接受」，否则抛错让 job 标 FAILED；
+  外部副作用不可确认时落 `NEEDS_RECONCILIATION`，由**消费层**闸门阻止自动重试
 
 能力声明：`host_managed_turn_loop=False`（循环在 Node）、`supports_steer=False`（steer 注入未接线，
-加急降级为普通消息）、`enter_container` 拒绝（与 Claude SDK 驱动一致）。
+加急降级为普通消息）、`enter_container` 拒绝：容器的能力由工具层提供（见下节），
+不是靠驱动去“切换执行环境”。
 
 默认关闭：`setting.pi_runtime.enabled=false`。未启用时不会启动任何 Node 进程；
 若仍有 Agent 使用 `pi` 驱动，驱动启动会抛明确错误，不静默降级。
 接入契约见 `.docs/design/2026-11-16-pi-runtime-integration/step4_contract.md`。
 
-## 统一动作设计
+## 工具与动作
 
-不管是哪种 driver，系统认可的核心动作目前只有两种：
+系统向模型暴露的工具有三类，均由 Python 下发 schema（Node 不硬编码工具名）：
 
-- `send_chat_msg`
-- `finish_action`
+| 类别 | 例子 | 说明 |
+|------|------|------|
+| 核心动作 | `send_chat_msg`、`finish_action` | 前者落房间消息；后者是“本轮可以结束”的业务信号 |
+| 业务工具 | `update_task`、`create_task`、`list_tasks`、`memory_*`、`load_skill` 等 | 按 Agent 的 `allow_tools` 授权推导 |
+| 执行容器工具 | `container_bash`、`container_read_file`、`container_write_file`、`container_list_dir` | 仅当 `agent_container.enabled` 且 Docker 可用时暴露 |
 
-它们最终都由 `funcToolService/tools.py` 处理并落到统一后端语义：
-
-- `send_chat_msg` → `ChatRoom.add_message(...)`
-- `finish_action` → `ChatRoom.finish_turn(...)`
+“结束类工具”由 schema 的 `marks_turn_finish` 标记，运行时据此判断哪次工具成功即本轮结束，
+不在 Node 里写死工具名。只有 `finish_action` 被业务侧接受才算本轮完成；
+其它工具成功（包括 `send_chat_msg`）都不构成完成信号。
 
 ## 配置建议
 
@@ -300,26 +279,26 @@ factory 位于 `driver/factory.py`。
 ```json
 {
   "name": "alice",
-  "model": "claude-sonnet",
-  "driver": {
-    "type": "claude_sdk",
-    "allowed_tools": ["Read", "Write"],
-    "max_turns": 100
-  }
+  "driver": "pi"
 }
 ```
 
+`driver` 缺省时也归一为 `pi`；写历史驱动名会在创建驱动时报错。
+
 ## 当前限制
 
-- `native` driver 仍然沿用"模型推理 + 工具循环"的现状执行方式，尚未抽象为更高层动作协议
-- "动作协议"还没有被单独抽成通用抽象
-- `pi` driver 的 Session 引用、租约与幂等表仍在内存，进程重启即丢；重启后的运行需人工核查，
-  不自动重放（持久化是后续工单）
-- `pi` driver 只接业务工具，尚未开放文件写入与命令执行
-- `pi` driver 的加急（steer）未接线，能力位如实为 `False`
+- **工具调用的运行上下文**（run → Agent/房间/租约）仍在进程内存；进程重启后未结算的调用只能靠
+  `tool_invocations` 的状态判断，需人工核查，不自动重放。会话映射、租约、运行记录、工具回执与事件均已落库（迁移 0023/0024）。
+- `pi` driver 的加急（steer）未接线，能力位如实为 `False`：消息按普通消息送达，而不是静默丢弃。
+- 运行事件已落库，但尚未推送到前端（设计见
+  [运行事件推送](../../design/2026-11-20-ledger-followups/run-events-ui_design.md)）。
+- 任务级副作用去重（`task_effects`）表已建但无写入方；按类接入设计见
+  [任务副作用去重](../../design/2026-11-20-ledger-followups/task-effects-identity_design.md)。
+- 会话映射目前仍由 Node 主导（DB 跟随记录）；切换为数据库权威的方案见
+  [会话账本权威化](../../design/2026-11-20-ledger-followups/sessions-authority_design.md)，尚未实施。
 
-## 推荐的后续演进
+## 后续演进
 
-1. 把 agent 配置逐步切到 `driver.type`
-2. 抽出统一的动作协议层
-3. 新增 `gemini_cli` driver 并补完整测试
+1. 把 Agent 配置统一到 `driver: pi`（存量由迁移 0022 归一）
+2. 运行事件推送到前端诊断面板
+3. 会话映射转为数据库权威（单 allocator，需维护窗口回滚）

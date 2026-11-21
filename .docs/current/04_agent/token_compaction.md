@@ -22,9 +22,13 @@
 
 范围限定：
 
-- 支持 `DriverType.NATIVE`
-- 支持 `DriverType.TSP`
-- 不处理 `DriverType.CLAUDE_SDK`
+- 本文描述的是**宿主侧**的 compact 机制（`AgentTurnRunner` 驱动的那条链路），
+  现有实现只对 `host_managed_turn_loop=True` 的宿主管线有效。
+- **`pi` 驱动不经过这里**：Pi 的上下文压缩由 SDK 在 Node 运行时内自动完成，
+  Python 不再重复实现；手动 `/compact` 也由运行时接口处理。
+- Pi-only 之后，`NATIVE` / `TSP` / `CLAUDE_SDK` 三套驱动已删除（见
+  [driver_architecture.md](./driver_architecture.md)），本节保留用于说明宿主侧机制的历史与
+  测试替身（`tests/support/host_loop_driver.py`）覆盖的行为。
 
 ## 2. 配置
 
