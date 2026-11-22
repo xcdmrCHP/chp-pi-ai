@@ -12,10 +12,11 @@ from service.funcToolService.funcToolType import get_function_metadata
 
 
 def test_update_task_signature_uses_new_status_and_note():
-    """update_task 入参 = task_id / new_status / note / reviewer_id / clear_fields；无 result / block_reason / status。"""
+    """update_task 入参含状态版本；无 result / block_reason / status。"""
     params = list(inspect.signature(tools.update_task).parameters)
     assert params == [
-        "task_id", "new_status", "note", "reviewer_id", "clear_fields", "_context",
+        "task_id", "new_status", "note", "reviewer_id", "clear_fields",
+        "expected_status_version", "_context",
     ]
     assert "result" not in params
     assert "block_reason" not in params

@@ -64,6 +64,33 @@ def event_manager_mock():
 
 
 @pytest.fixture(autouse=True)
+def task_effect_mock(event_manager_mock):
+    """替换任务效果账本与版本读取：单测只验证业务判定，不启动数据库。
+
+    真实行为（认领/冲突/UNKNOWN 阻断/事务一致性）由
+    `tests/integration/test_task_effects` 用迁移库覆盖；这里若不替换，
+    每次流转都会去访问未初始化的数据库代理。
+    """
+    event_manager_mock.latest_status_event_id = AsyncMock(return_value=0)
+    with patch("service.taskService.taskEffectService") as mock_effects:
+        mock_effects.BLOCKED_UNKNOWN = "unknown_effect"
+        mock_effects.BLOCKED_UNAVAILABLE = "ledger_unavailable"
+        mock_effects.gtTaskEffectManager = SimpleNamespace(
+            CLAIM_STARTED="started",
+            CLAIM_DUPLICATE="duplicate",
+            CLAIM_CONFLICT="conflict",
+            CLAIM_UNRESOLVED="unresolved",
+            CLAIM_LEDGER_ERROR="ledger_error",
+        )
+        mock_effects.is_task_blocked = AsyncMock(return_value=None)
+        mock_effects.claim_transition = AsyncMock(
+            return_value=(SimpleNamespace(id=1), "started"),
+        )
+        mock_effects.settle_success = AsyncMock(return_value=True)
+        yield mock_effects
+
+
+@pytest.fixture(autouse=True)
 def publish_mock():
     """统一 mock 消息总线，避免推送链路在单元测试里真实调度回调。"""
     with patch("service.messageBus.publish") as mock_publish:

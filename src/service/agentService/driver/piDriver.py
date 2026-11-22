@@ -17,10 +17,19 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import Any
 
-from constants import AgentActivityStatus, AgentActivityType, OpenaiApiRole, ScheduleJobType, TaskRunStatus
+from constants import (
+    ERROR_PI_RUN_LEDGER_UNAVAILABLE as ERROR_PI_RUN_LEDGER_UNAVAILABLE_SHARED,
+    AgentActivityStatus,
+    AgentActivityType,
+    OpenaiApiRole,
+    ScheduleJobType,
+    TaskRunStatus,
+)
+from dal.db import gtAgentRunLeaseManager
 from exception import TogoException
 from model.dbModel.gtScheduleJob import GtScheduleJob
 from service import agentActivityService, piSessionService, piToolBridgeService, taskRunService
@@ -54,6 +63,9 @@ ERROR_PI_TASK_SCOPE_MISSING = "pi_task_scope_missing"
 #: 同一 Agent 的租约被其它执行者持有。单独成码，便于把"并发冲突"与"执行失败"分开看：
 #: 前者不该计入失败尝试，也不该被当成模型或工具的问题。
 ERROR_PI_AGENT_BUSY = "pi_agent_busy"
+#: 运行账本不可读或不可写，导致无法判断待核查状态、也无法登记运行事实。
+#: 定义在 `constants` 里以便服务层共用，这里保留同名符号供驱动与测试引用。
+ERROR_PI_RUN_LEDGER_UNAVAILABLE = ERROR_PI_RUN_LEDGER_UNAVAILABLE_SHARED
 
 
 class PiAgentDriver(AgentDriver):
@@ -194,12 +206,19 @@ class PiAgentDriver(AgentDriver):
                 f"Agent 正在其它执行者上运行，已跳过本轮: agent_id={self.host.gt_agent.id}",
                 ERROR_PI_AGENT_BUSY,
             )
+        if outcome.reason != taskRunService.CLAIMED or outcome.claim is None:
+            # 账本不可写就不能登记运行事实：没有运行记录与代次，后续工具校验、
+            # 结算和恢复都失去依据。宁可本轮失败、等人工重新触发，也不盲目执行。
+            raise TogoException(
+                f"运行账本不可用，已跳过本轮: agent_id={self.host.gt_agent.id} run_id={run_id}",
+                ERROR_PI_RUN_LEDGER_UNAVAILABLE,
+            )
 
-        # 账本可用时以数据库代次为准；账本不可用（ledger_error）才回退到 attempt，
-        # 否则一次数据库抖动会让所有带副作用的工具被拒。
-        lease_epoch = (
-            outcome.claim.lease_epoch if outcome.claim is not None else attempt
-        )
+        # 代次只有一个来源：账本里的租约代次。
+        lease_epoch = outcome.claim.lease_epoch
+        # 运行期间周期续期：TTL 只有几分钟，长任务不续期会被误判为可接管，
+        # 而 takeover 一旦发生，本进程后续的工具调用会被所有权校验拒绝。
+        renew_task = asyncio.create_task(self._renew_lease_periodically(run_id, lease_epoch))
 
         # 登记业务上下文，运行时的工具回调才有归属可查。
         # job_type 与 agent_task_id 必须一并传：`finish_action` 靠它们判断协作任务，
@@ -263,17 +282,21 @@ class PiAgentDriver(AgentDriver):
                 status=TaskRunStatus.FAILED,
                 agent_id=self.host.gt_agent.id,
                 error_category="interrupted",
+                # 带代次结算：已被接管时不得把新一轮记录改成旧一轮的失败。
+                lease_epoch=lease_epoch,
             )
             raise
         finally:
             self._active_run_id = None
+            # 先停续期，再清上下文：顺序反了会出现"上下文已清、还在续租"的感知不一致。
+            renew_task.cancel()
             # 无论成功失败都收尾：残留上下文会让后续 run 复用过期租约；
             # 未拿到回执的工具调用在这里被标成 UNKNOWN（不是失败，也不代表已生效）。
             await piToolBridgeService.finalize_run(run_id)
 
         self.last_run_result = result
         try:
-            await self._settle(job, result)
+            await self._settle(job, result, lease_epoch=lease_epoch)
         finally:
             # 只有终态结算路径才确认事件；异常等待路径在上面的 except 中直接退出，绝不 ack。
             try:
@@ -302,7 +325,36 @@ class PiAgentDriver(AgentDriver):
         except Exception:
             logger.exception("[PI] 请求中止运行失败: run_id=%s", run_id)
 
-    async def _settle(self, job: GtScheduleJob, result: PiRunResult) -> None:
+    async def _renew_lease_periodically(self, run_id: str, lease_epoch: int) -> None:
+        """运行期间周期续期；失败只告警并停止，不主动杀运行。
+
+        不杀的理由：中止需要请求运行时，而续期失败通常意味着数据库或网络异常，
+        此时再发中止请求只会叠加失败。失去所有权后，后续工具调用会被实时校验拒绝，
+        收尾也会因代次不匹配而不会覆盖新一轮记录。
+        """
+        interval = max(1.0, gtAgentRunLeaseManager.LEASE_TTL_SECONDS / 3)
+        try:
+            while True:
+                await asyncio.sleep(interval)
+                try:
+                    renewed = await gtAgentRunLeaseManager.renew(
+                        self.host.gt_agent.id, run_id, lease_epoch,
+                    )
+                except Exception:
+                    logger.exception("[PI] 租约续期异常，停止续期: run_id=%s", run_id)
+                    return
+                if not renewed:
+                    logger.warning(
+                        "[PI] 租约已不属于当前执行者，停止续期: agent_id=%s run_id=%s epoch=%s",
+                        self.host.gt_agent.id, run_id, lease_epoch,
+                    )
+                    return
+        except asyncio.CancelledError:
+            raise
+
+    async def _settle(
+        self, job: GtScheduleJob, result: PiRunResult, *, lease_epoch: int | None = None,
+    ) -> None:
         """按「运行成功 + 业务完成」双重条件结算，不满足则抛错。"""
         logger.info(
             "[PI] run 结束: agent_id=%s job_id=%s run_id=%s status=%s business_completed=%s events=%d error=%s",
@@ -330,6 +382,8 @@ class PiAgentDriver(AgentDriver):
             agent_id=self.host.gt_agent.id,
             # 分类只记可自动判定的粗粒度原因；"上下文污染"这类需要人工判断的不在此臆测。
             error_category=(result.status if not result.succeeded else None),
+            # 代次条件：被接管后的迟到结算不得覆盖新一轮运行记录。
+            lease_epoch=lease_epoch,
         )
 
         if result.succeeded:

@@ -121,3 +121,24 @@ async def count_events(task_id: int) -> int:
         .where(GtAgentTaskEvent.task_id == task_id)
         .aio_count()
     )
+
+
+async def latest_status_event_id(task_id: int) -> int:
+    """该任务最近一次**状态流转**事件 id；从未流转过返回 0。
+
+    这是任务效果身份的"版本号"：同一版本上的同一次流转才是同一业务动作。
+    评论事件（`to_status` 为空）不参与——否则一次评论会让后续流转换版本，
+    同一流转就能被重放成新键。
+    """
+    row = await (
+        GtAgentTaskEvent
+        .select(GtAgentTaskEvent.id)
+        .where(
+            (GtAgentTaskEvent.task_id == task_id)
+            & (GtAgentTaskEvent.to_status.is_null(False))  # type: ignore[attr-defined]
+        )
+        .order_by(GtAgentTaskEvent.id.desc())
+        .limit(1)
+        .aio_first()
+    )
+    return int(row.id) if row is not None else 0

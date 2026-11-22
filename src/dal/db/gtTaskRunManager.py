@@ -95,13 +95,22 @@ async def finish(
     *,
     status: TaskRunStatus,
     error_category: str | None = None,
-) -> None:
-    """写入运行终态。
+    lease_epoch: int | None = None,
+) -> bool:
+    """写入运行终态，返回是否真的写入了。
 
     终态只写一次：重复写会让"第一次失败、随后重放成功"这类历史被覆盖，
     而待核查判定恰恰依赖"最近一次到底是谁"。
+
+    传 `lease_epoch` 时额外要求账本代次一致：被接管后的旧执行者迟到结算，
+    不得把新一轮的 `RUNNING` 改成旧一轮的 `FAILED`。不传则保持旧行为，
+    供历史调用与测试兼容。
     """
-    await (
+    conditions = (GtTaskRun.run_id == run_id) & (GtTaskRun.finished_at.is_null(True))  # type: ignore[attr-defined]
+    if lease_epoch is not None:
+        # 代次即写入凭证：只有仍持有该代次的执行者才能定终态。
+        conditions = conditions & (GtTaskRun.lease_epoch == lease_epoch)
+    updated = await (
         GtTaskRun
         .update(
             status=status,
@@ -110,9 +119,10 @@ async def finish(
         )
         # Peewee 的字段描述符在类型层被当作 Python 值，`.is_null()` 只能在实际对象上调用；
         # gtRoomManager 里有同样写法的先例。
-        .where((GtTaskRun.run_id == run_id) & (GtTaskRun.finished_at.is_null(True)))  # type: ignore[attr-defined]
+        .where(conditions)
         .aio_execute()
     )
+    return bool(updated)
 
 
 # 诊断列表硬上限：与控制器层的参数校验上限保持一致，防御未经过控制器的直接调用。

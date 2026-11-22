@@ -309,7 +309,35 @@
     "contextCompactSuccess": "上下文压缩已完成",
     "contextCompactNoHistory": "当前无足够可压缩的历史消息",
     "contextCompactAgentActive": "Agent 正在工作中，暂不支持手动压缩",
-    "contextUsageTooltip": "当前上下文: {used} / {limit} ({percent}%)\n压缩阈值: {trigger} ({triggerPercent}%)\n模型窗口: {window}"
+    "contextUsageTooltip": "当前上下文: {used} / {limit} ({percent}%)\n压缩阈值: {trigger} ({triggerPercent}%)\n模型窗口: {window}",
+    "taskEffects": {
+      "title": "任务效果账本",
+      "hint": "这里记录状态流转的跨运行身份。只有 UNKNOWN 需要人工核查；核查依据必填，且不会被当作自动重试。",
+      "empty": "暂无效果记录",
+      "loadFailed": "效果记录加载失败",
+      "refresh": "刷新",
+      "columns": {
+        "status": "状态",
+        "transition": "状态流转",
+        "version": "源状态版本",
+        "run": "运行",
+        "reconciled": "核查"
+      },
+      "status": {
+        "PENDING": "在途",
+        "SUCCEEDED": "已生效",
+        "FAILED": "未生效",
+        "UNKNOWN": "待核查"
+      },
+      "noteLabel": "核查依据（必填）",
+      "notePlaceholder": "例如：外部系统回执编号、日志时间或人工核对结论",
+      "resolveConfirmed": "确认已生效（只登记，不重发）",
+      "resolveRetry": "确认未生效（允许后续重试）",
+      "noteRequired": "请填写核查依据",
+      "resolved": "已记录核查结论",
+      "resolveFailed": "核查提交失败",
+      "unknownWarning": "该任务存在待核查效果，自动状态变更已被暂停，直到这里写出结论。"
+    }
   },
   "room": {
     "chatRooms": "聊天室",

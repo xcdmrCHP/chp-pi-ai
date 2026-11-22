@@ -1246,6 +1246,7 @@ async def update_task(
     note: str = '',
     reviewer_id: Optional[int] = None,
     clear_fields: Optional[list[ClearField]] = None,
+    expected_status_version: Optional[int] = None,
     _context: Optional[ToolCallContext] = None,
 ) -> dict:
     """更新协作任务：流转状态、追加评论，或修改/撤销验收人（任何团队成员都可以追加评论）。
@@ -1255,6 +1256,7 @@ async def update_task(
         new_status: 目标状态，可选 TODO、PENDING、IN_PROGRESS、ON_HOLD、REVIEWING、DONE、CANCELLED；省略或等于当前状态表示追加评论。权限：提交验收（→REVIEWING）只能由执行人发起，且任务须设有验收人；通过或打回验收（REVIEWING→DONE、REVIEWING→IN_PROGRESS）只能由验收人操作；取消（→CANCELLED）只能由验收人或创建人操作；其余流转只能由执行人操作。终态 DONE、CANCELLED 不可流转，只能追加评论；设有验收人的任务不能绕过验收直接到 DONE；依赖任务未全部 DONE 时 PENDING 不能转为 IN_PROGRESS。
         note: 本次流转的说明；追加评论时必填，作为评论正文。修改验收人时作为变更原由写入时间线（可选）。
         reviewer_id: 把验收人设为该团队成员（写时间线一条「验收人变更：旧 → 新」）。只有任务创建人或当前验收人可以操作，执行人不能操作；不能设成执行人自己；与当前验收人相同时不写事件。省略表示不改验收人。**不能与状态流转（非自环的 new_status）在同一次调用里做**。
+        expected_status_version: 你在任务详情/事件里看到的状态版本（最近一条状态流转事件的 id）。真实状态流转必须带上，用于拒绝基于过期快照的重复或乱序流转；缺失时工具会要求先读任务。评论与验收人变更不需要它。
         clear_fields: 要清除（置空）的字段名列表，白名单当前仅 "reviewer_id"。clear_fields=["reviewer_id"] 表示撤销验收人（置空）：只有任务创建人可以操作，任务处于 REVIEWING 时不允许（会导致无人能通过验收），不能与状态流转或 reviewer_id 同时给。传空数组 [] 视为「未提供」，不会撤销任何字段（注意这与 list_tasks 的 status=[] 语义相反：status=[] 是「过滤条件写了个空的」，意图不明故报错；clear_fields=[] 是「没要清任何字段」，意图明确故等价省略）。白名单之外的字段名会被拒绝并返回 error_code="invalid_clear_field"。
     """
     import service.taskService as taskService
@@ -1263,6 +1265,7 @@ async def update_task(
     if not ok:
         return {"success": False, "message": "无法获取团队上下文"}
 
+    # Pi 运行时才有 run_id；工具据此把效果记到具体运行上，人工路径保持 None。
     return await taskService.update_task(
         team_id=team_id,
         caller_id=_context.agent_id,  # type: ignore[union-attr]
@@ -1271,6 +1274,10 @@ async def update_task(
         note=note,
         reviewer_id=reviewer_id,
         clear_fields=clear_fields,
+        expected_status_version=expected_status_version,
+        run_id=getattr(_context, "run_id", None),
+        # Pi 调用必须带版本；宿主内其它调用（TUI/HTTP）保留旧行为。
+        require_status_version=getattr(_context, "run_id", None) is not None,
     )
 
 

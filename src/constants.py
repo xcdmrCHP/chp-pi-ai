@@ -436,6 +436,20 @@ ERROR_RECONCILIATION_NOT_RESOLVABLE = "reconciliation_not_resolvable"
 # 待核查解除请求与账本实际状态不一致（run_id 或 Pi 代次已过期）时使用；防止把新的一轮
 # 运行误当成旧的那轮解除。事务内校验失败即整体回滚，零写入。
 ERROR_RECONCILIATION_STALE_RUN = "reconciliation_stale_run"
+# 运行账本不可读/不可写：无法确认待核查状态或无法登记运行事实。这不是业务结论，
+# 而是"无法判断"，处置一律是停止自动执行（消费层把 job 记失败）。
+ERROR_PI_RUN_LEDGER_UNAVAILABLE = "pi_run_ledger_unavailable"
+
+# 任务状态流转的调用契约：Pi 必须带自己看到的状态版本，否则拒绝并要求先读任务。
+ERROR_TASK_STATUS_VERSION_REQUIRED = "task_status_version_required"
+# 调用方看到的版本已被其它流转推进：拒绝而不是把旧请求降级成评论。
+ERROR_TASK_STATUS_VERSION_CONFLICT = "task_status_version_conflict"
+# 同一效果键对应了不同的状态转换，说明身份计算有问题，必须暴露。
+ERROR_TASK_EFFECT_CONFLICT = "task_effect_conflict"
+# 该任务存在不可判定的效果（在途或 UNKNOWN）：停止自动状态变更。
+ERROR_TASK_EFFECT_UNKNOWN = "task_effect_unknown"
+# 效果账本不可读：无法判断是否已有副作用，按阻断处理。
+ERROR_TASK_EFFECT_LEDGER_UNAVAILABLE = "task_effect_ledger_unavailable"
 
 
 class EffectStatus(EnhanceEnum):

@@ -4,7 +4,7 @@ import os
 import tornado.web
 
 import appPaths
-from controller import roleTemplateController, agentController, roomController, wsController, teamController, deptController, configController, activityController, settingController, systemController, initController, superviseController, thirdPartyController, taskController, piInternalToolsController, reconciliationController, runDiagnosticsController
+from controller import roleTemplateController, agentController, roomController, wsController, teamController, deptController, configController, activityController, settingController, systemController, initController, superviseController, thirdPartyController, taskController, piInternalToolsController, reconciliationController, runDiagnosticsController, taskEffectController
 
 _FRONTEND_DIST = os.path.join(appPaths.ASSETS_DIR, "frontend")
 
@@ -89,6 +89,8 @@ application = tornado.web.Application([
     (r"/agents/(\d+)/error_message.json",           agentController.AgentErrorMessageHandler),
     (r"/tasks/(\d+).json",                          taskController.TaskDetailHandler),
     (r"/tasks/(\d+)/events.json",                   taskController.TaskEventsHandler),
+    (r"/tasks/(\d+)/effects.json",                  taskEffectController.TaskEffectsHandler),
+    (r"/task_effects/(\d+)/resolution.json",        taskEffectController.EffectResolutionHandler),
     (r"/schedule_jobs/(\d+)/reconciliation.json",   reconciliationController.ReconciliationResolutionHandler),
     (r"/runs/list.json",                            runDiagnosticsController.RunListHandler),
     (r"/runs/([^/]+)/events.json",                  runDiagnosticsController.RunEventsHandler),

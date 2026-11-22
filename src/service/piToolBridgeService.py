@@ -25,7 +25,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from constants import EffectStatus, ScheduleJobType
-from dal.db import gtToolInvocationManager
+from dal.db import gtAgentRunLeaseManager, gtToolInvocationManager
 from model.dbModel.gtScheduleJob import GtScheduleJob
 from service import containerExecService, funcToolService, roomService
 from service.roomService import ToolCallContext
@@ -228,6 +228,51 @@ def _result_to_text(payload: dict[str, Any]) -> str:
     return json.dumps(payload, ensure_ascii=False)
 
 
+async def _verify_ownership(context: "PiRunContext", tool_name: str) -> PiToolResult | None:
+    """读库确认本次运行仍持有租约；返回 None 表示放行。
+
+    读库失败时的取舍：有副作用的工具（`_FAIL_CLOSED_TOOLS`）拒绝，只读工具放行。
+    理由与回执账本一致——没有所有权证据就去改外部状态，等于放弃 fencing；
+    而读操作重复执行没有危害，全部拒绝只会让一次数据库抖动变成整轮不可用。
+    """
+    try:
+        still_owner = await gtAgentRunLeaseManager.owns(
+            context.agent_id, context.run_id, context.lease_epoch,
+        )
+    except Exception:
+        if tool_name in _FAIL_CLOSED_TOOLS:
+            logger.error(
+                "[PI] 租约状态不可读，拒绝有副作用的工具: run_id=%s tool=%s",
+                context.run_id, tool_name,
+            )
+            return PiToolResult(
+                status="rejected",
+                completed=False,
+                result_text="",
+                message=(
+                    "无法确认当前运行仍持有租约，已拒绝该操作: "
+                    f"{tool_name}。请核查上一轮结果后再试"
+                ),
+            )
+        logger.warning(
+            "[PI] 租约状态不可读，仅只读工具放行: run_id=%s tool=%s", context.run_id, tool_name,
+        )
+        return None
+
+    if still_owner:
+        return None
+    logger.warning(
+        "[PI] 运行已失去租约所有权，拒绝工具: run_id=%s epoch=%s tool=%s",
+        context.run_id, context.lease_epoch, tool_name,
+    )
+    return PiToolResult(
+        status="rejected",
+        completed=False,
+        result_text="",
+        message=f"当前运行已失去租约所有权（可能已被接管），已拒绝: {tool_name}",
+    )
+
+
 async def execute_tool(
     *,
     run_id: str,
@@ -254,6 +299,13 @@ async def execute_tool(
             result_text="",
             message=f"租约代次不匹配: 期望 {context.lease_epoch}, 收到 {lease_epoch}",
         )
+
+    # 以上比较的只是"消息里带的代次"与"本进程记着的代次"是否一致，不能证明现在仍拥有租约：
+    # 租约可能在运行期间过期并被其它执行者接管。工具是真正产生副作用的地方，
+    # 所以这里必须每次读库确认所有权（agent + run + epoch 三者一致且未过期）。
+    ownership_error = await _verify_ownership(context, tool_name)
+    if ownership_error is not None:
+        return ownership_error
 
     # 幂等必须在租约校验之后：否则旧代次可以靠缓存绕过租约。
     #
@@ -442,6 +494,8 @@ def _build_tool_call_context(context: PiRunContext, tool_name: str) -> ToolCallC
         chat_room=room,
         tool_name=tool_name,
         schedule_job=job,
+        # 运行标识让工具层区分 Pi 调用（状态流转必须带版本），并把效果记到具体运行。
+        run_id=context.run_id,
     )
 
 

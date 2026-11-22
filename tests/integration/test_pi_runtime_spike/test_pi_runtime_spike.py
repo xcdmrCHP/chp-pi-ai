@@ -197,8 +197,18 @@ async def _start_internal_api(port: int, recorded: list[dict[str, Any]]) -> Any:
         (r"/internal/v1/tools/schema", PiInternalToolSchemaHandler),
     ])
     server = app.listen(port, address="127.0.0.1")
+
+    # 工具执行前会实时校验租约所有权（读库）。本 SPIKE 验证的是协议与幂等链路，
+    # 不启动数据库，因此把所有权判定替换成"仍持有"；真实校验由
+    # tests/integration/test_run_ledger 与 test_tool_invocation_ledger 覆盖。
+    async def fake_owns(agent_id: int, run_id: str, lease_epoch: int) -> bool:
+        return True
+
+    owns_patcher = patch.object(piToolBridgeService.gtAgentRunLeaseManager, "owns", fake_owns)
+    owns_patcher.start()
+
     # 把 patcher 一起返回，由调用方在 finally 里停止，避免 patch 泄漏到后续用例。
-    return server, piToolBridgeService, (token_patcher, func_tool_patcher, describe_patcher)
+    return server, piToolBridgeService, (token_patcher, func_tool_patcher, describe_patcher, owns_patcher)
 
 
 async def _wait_ready(proc: subprocess.Popen[bytes], timeout: float = 20.0) -> None:
@@ -237,6 +247,32 @@ async def test_pi_driver_end_to_end(tmp_path: Path) -> None:
         add_activity = AsyncMock()
         activity_patcher = patch.object(pi_driver_module.agentActivityService, "add_activity", add_activity)
         activity_patcher.start()
+
+        # 运行账本要真实数据库；本 SPIKE 验证协议链路，不启动库。
+        # 账本不可用时驱动现在会拒绝执行（失败闭合），这里替换成"认领成功"，
+        # 账本自身的语义由 tests/integration/test_run_ledger 覆盖。
+        from service import taskRunService
+
+        class _SpikeClaim:
+            run_id = "job-42-a1"
+            task_run_id = 1
+            lease_epoch = 1
+
+        async def fake_claim(*args: Any, **kwargs: Any):
+            return taskRunService.ClaimOutcome(claim=_SpikeClaim(), reason=taskRunService.CLAIMED)
+
+        async def fake_finish(*args: Any, **kwargs: Any) -> None:
+            return None
+
+        async def fake_mark_running(*args: Any, **kwargs: Any) -> None:
+            return None
+
+        claim_patcher = patch.object(taskRunService, "claim", fake_claim)
+        finish_patcher = patch.object(taskRunService, "finish", fake_finish)
+        mark_running_patcher = patch.object(taskRunService, "mark_running", fake_mark_running)
+        claim_patcher.start()
+        finish_patcher.start()
+        mark_running_patcher.start()
 
         host = _FakeHost("请向团队报告并在完成后结束本轮")
         driver = PiAgentDriver(
@@ -290,6 +326,9 @@ async def test_pi_driver_end_to_end(tmp_path: Path) -> None:
         assert tools == ["send_chat_msg", "finish_action"], tools
         await driver.shutdown()
         activity_patcher.stop()
+        claim_patcher.stop()
+        finish_patcher.stop()
+        mark_running_patcher.stop()
     finally:
         server.stop()
         for patcher in patchers:

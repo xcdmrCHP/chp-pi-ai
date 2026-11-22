@@ -10,6 +10,11 @@ from typing import NamedTuple, Optional, Sequence, Union
 
 from constants import (
     ALLOWED_CLEAR_FIELDS,
+    ERROR_TASK_EFFECT_CONFLICT,
+    ERROR_TASK_EFFECT_LEDGER_UNAVAILABLE,
+    ERROR_TASK_EFFECT_UNKNOWN,
+    ERROR_TASK_STATUS_VERSION_CONFLICT,
+    ERROR_TASK_STATUS_VERSION_REQUIRED,
     EVENT_CONTENT_MAX_CHARS,
     EVENT_TRUNCATED_SUFFIX,
     EmployStatus,
@@ -18,9 +23,10 @@ from constants import (
     TaskStatus,
 )
 from dal.db import gtAgentManager, gtAgentTaskManager, gtAgentTaskEventManager
+from exception import TogoException
 from model.dbModel.base import atomic
 from model.dbModel.gtAgentTask import GtAgentTask
-from service import deptService
+from service import deptService, taskEffectService
 
 logger = logging.getLogger(__name__)
 
@@ -369,14 +375,69 @@ async def _transition_with_event(
     from_status: TaskStatus,
     to_status: TaskStatus,
     content: str = '',
+    run_id: str | None = None,
+    expected_status_version: int | None = None,
+    require_status_version: bool = False,
 ) -> GtAgentTask:
-    """流转任务的唯一写入口：**同一事务**内更新主表状态 + 追加一条流转事件，事务后再推送。
+    """流转任务的唯一写入口：**同一事务**内更新状态 + 追加事件 + 结算任务效果。
 
     - 事件由 service 构造（actor / from / to / content 都是业务判断），DAL 只负责保存；
-    - 任一写入失败即整体回滚，保证「每次成功流转必且仅有一条流转事件」（E1）；
+    - 任一写入失败即整体回滚，保证「每次成功流转必且仅有一条流转事件」；
+    - 任务效果按 `(任务, 源状态事件版本, 原→目标)` 认领：同一业务动作重放只生效一次；
     - 推送放在事务块外，回滚时不会出现「推了但没落库」。
+
+    `require_status_version` 为真时（Pi 调用），调用方必须带上自己看到的版本；
+    缺失直接拒绝，避免模型在未读任务的情况下推测应当流转到哪个状态。
     """
     async with atomic():
+        # 阻断判定放在事务内：外面查过一次也可能在等待写锁期间出现新的 UNKNOWN。
+        blocked = await taskEffectService.is_task_blocked(task.id)
+        if blocked == taskEffectService.BLOCKED_UNKNOWN:
+            raise TogoException(
+                f"任务存在未核查的副作用，已停止自动状态变更: task_id={task.id}",
+                ERROR_TASK_EFFECT_UNKNOWN,
+            )
+        if blocked == taskEffectService.BLOCKED_UNAVAILABLE:
+            raise TogoException(
+                f"无法读取任务效果账本，已停止状态变更: task_id={task.id}",
+                ERROR_TASK_EFFECT_LEDGER_UNAVAILABLE,
+            )
+        # 事务内读版本：并发流转时“谁先提交谁赢”，后到的旧快照会被下面的比对拦住。
+        status_version = await gtAgentTaskEventManager.latest_status_event_id(task.id)
+        if require_status_version and expected_status_version is None:
+            raise TogoException(
+                f"状态流转需要 expected_status_version（当前 {status_version}）",
+                ERROR_TASK_STATUS_VERSION_REQUIRED,
+            )
+        if expected_status_version is not None and expected_status_version != status_version:
+            # 旧快照不能降级成评论：那会在用户没要求的情况下多写一条文本事件。
+            raise TogoException(
+                f"任务状态已被其他流转推进（当前版本 {status_version}，请求版本 {expected_status_version}）",
+                ERROR_TASK_STATUS_VERSION_CONFLICT,
+            )
+
+        record, verdict = await taskEffectService.claim_transition(
+            task_id=task.id,
+            status_version=status_version,
+            from_status=from_status.value,
+            to_status=to_status.value,
+            run_id=run_id,
+        )
+        if verdict == taskEffectService.gtTaskEffectManager.CLAIM_DUPLICATE:
+            # 已经生效过：不再写状态与事件，返回当前对象让调用方拿到既有结果。
+            return task
+        if verdict == taskEffectService.gtTaskEffectManager.CLAIM_CONFLICT:
+            raise TogoException(
+                f"同一效果键对应的状态转换不一致，已拒绝: task_id={task.id}",
+                ERROR_TASK_EFFECT_CONFLICT,
+            )
+        if verdict != taskEffectService.gtTaskEffectManager.CLAIM_STARTED or record is None:
+            # 在途或不可判定：不能再改状态，交给人工核查。
+            raise TogoException(
+                f"任务效果处于不可判定状态，已拒绝本次流转: task_id={task.id}",
+                ERROR_TASK_EFFECT_UNKNOWN,
+            )
+
         task.status = to_status  # 同步内存态，保证返回体与落库一致
         await gtAgentTaskManager.save_task(task, only=[GtAgentTask.status])
         event = await gtAgentTaskEventManager.append_event(
@@ -386,6 +447,8 @@ async def _transition_with_event(
             to_status=to_status,
             content=content,
         )
+        # 效果成功与状态/事件同一事务：提交前崩溃则两者都不存在，不会出现“事件有、效果没有”。
+        await taskEffectService.settle_success(record.id)
     _publish_event_appended(team_id, task, event)
     return task
 
@@ -554,6 +617,9 @@ async def update_task(
     note: str = '',
     reviewer_id: Optional[int] = None,
     clear_fields: Optional[Sequence[str]] = None,
+    expected_status_version: Optional[int] = None,
+    run_id: Optional[str] = None,
+    require_status_version: bool = False,
 ) -> dict:
     """更新协作任务：流转状态（`new_status`）、追加评论（省略 `new_status`），或修改验收人。
 
@@ -580,9 +646,14 @@ async def update_task(
        （`error_code="ambiguous_reviewer_change"`，不改库）：一个是"改人"、一个是"撤销"，
        两种意图不可同时成立。
 
+    `expected_status_version` 是调用方**看任务时**的状态版本（最近一条流转事件 id）：
+    真实的非自环流动会校验它，不一致返回 `task_status_version_conflict` 且零写入；
+    评论与验收人变更不关心版本。`require_status_version` 为真（Pi 调用）时，缺失版本
+    直接返回 `task_status_version_required` 并附当前版本，避免凭记忆猜状态。
+
     Returns:
-        dict: success / action（`transitioned` | `commented` | `reviewer_updated` | `reviewer_unchanged`）/ task；
-        失败时 message（+ error_code）。
+        dict: success / action（`transitioned` | `commented` | `reviewer_updated` | `reviewer_unchanged`）
+        / task / status_version；失败时 message（+ error_code）或抛 `TogoException`。
     """
     # 先校验状态字符串（非法状态不应触达 DB）
     target: Optional[TaskStatus] = None
@@ -653,6 +724,41 @@ async def update_task(
         return {"success": False, "message": "任务不属于当前团队"}
 
     old_status = task.status
+
+    # ---- 状态版本前置校验（先判重放，再走自环评论）----
+    # 顺序很重要：一次成功的流转被重放时，目标状态恰好等于当前状态，若先按
+    # "同状态 ⇒ 评论"处理，重放就会凭空多出一条评论事件。带上版本时先比对版本，
+    # 过期请求一律冲突，绝不降级成文本写入。
+    if target is not None and wants_reviewer_change is False:
+        current_version = await gtAgentTaskEventManager.latest_status_event_id(task_id)
+        if expected_status_version is None:
+            if require_status_version:
+                raise TogoException(
+                    f"状态流转需要 expected_status_version（当前 {current_version}）",
+                    ERROR_TASK_STATUS_VERSION_REQUIRED,
+                )
+        elif expected_status_version != current_version:
+            # 版本过期不代表一定是新请求：同一次流转被重放时，效果账本里已有成功回执。
+            # 先按"调用方看到的原状态 + 目标状态"找既有成功效果，命中即按重复返回，
+            # 让丢应答后的重试拿到同样结论，而不是报错或写成评论。
+            seen_event = await gtAgentTaskEventManager.get_event(expected_status_version)
+            if seen_event is not None and seen_event.to_status is not None:
+                replayed = await taskEffectService.find_succeeded(
+                    task.id, expected_status_version, seen_event.to_status.value, target.value,
+                )
+                if replayed is not None:
+                    from playhouse.shortcuts import model_to_dict
+                    return {
+                        "success": True,
+                        "action": "transitioned",
+                        "task": model_to_dict(task, recurse=False),
+                        "status_version": current_version,
+                        "message": "该状态流转已生效（重复请求，未重复写入）",
+                    }
+            raise TogoException(
+                f"任务状态已被其他流转推进（当前版本 {current_version}，请求版本 {expected_status_version}）",
+                ERROR_TASK_STATUS_VERSION_CONFLICT,
+            )
 
     # ---- 验收人变更分支（必须先于评论分支：省略 new_status 时否则会落到「note 必填的评论」）----
     if wants_reviewer_change:
@@ -782,7 +888,12 @@ async def update_task(
         from_status=old_status,
         to_status=target,
         content=note,
+        run_id=run_id,
+        expected_status_version=expected_status_version,
+        require_status_version=require_status_version,
     )
+    # 返回本次流转落库后的新版本，供调用方下一次流转直接引用，避免多读一次任务。
+    new_status_version = await gtAgentTaskEventManager.latest_status_event_id(task_id)
     logger.info(f"任务状态变更：task_id={task_id}, {old_status.value} → {target.value}, caller={caller_id}")
 
     # 广播任务状态变更事件（列表刷新；时间线由 TASK_EVENT_APPENDED 推送）
@@ -802,6 +913,7 @@ async def update_task(
         "success": True,
         "action": "transitioned",
         "task": model_to_dict(updated, recurse=False),
+        "status_version": new_status_version,
         "message": f"任务状态已更新：{old_status.value} → {target.value}",
     }
 

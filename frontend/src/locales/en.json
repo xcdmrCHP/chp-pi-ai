@@ -309,7 +309,35 @@
     "contextCompactSuccess": "Context compaction completed",
     "contextCompactNoHistory": "No enough history to compact",
     "contextCompactAgentActive": "Agent is working, manual compaction is unavailable",
-    "contextUsageTooltip": "Current context: {used} / {limit} ({percent}%)\nCompact threshold: {trigger} ({triggerPercent}%)\nModel window: {window}"
+    "contextUsageTooltip": "Current context: {used} / {limit} ({percent}%)\nCompact threshold: {trigger} ({triggerPercent}%)\nModel window: {window}",
+    "taskEffects": {
+      "title": "Task effect ledger",
+      "hint": "Cross-run identity for status transitions. Only UNKNOWN needs review; evidence is required and never triggers an automatic retry.",
+      "empty": "No effects recorded",
+      "loadFailed": "Failed to load effects",
+      "refresh": "Refresh",
+      "columns": {
+        "status": "Status",
+        "transition": "Transition",
+        "version": "Source version",
+        "run": "Run",
+        "reconciled": "Review"
+      },
+      "status": {
+        "PENDING": "Pending",
+        "SUCCEEDED": "Succeeded",
+        "FAILED": "Not applied",
+        "UNKNOWN": "Needs review"
+      },
+      "noteLabel": "Review evidence (required)",
+      "notePlaceholder": "e.g. external receipt id, log timestamp, or manual verification result",
+      "resolveConfirmed": "Confirm applied (record only)",
+      "resolveRetry": "Confirm not applied (allow retry)",
+      "noteRequired": "Please provide review evidence",
+      "resolved": "Review recorded",
+      "resolveFailed": "Failed to submit review",
+      "unknownWarning": "This task has an unresolved effect. Automatic status changes are paused until a conclusion is recorded here."
+    }
   },
   "room": {
     "chatRooms": "Chat Rooms",

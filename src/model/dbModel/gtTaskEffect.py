@@ -30,6 +30,16 @@ class GtTaskEffect(DbModelBase):
     effect_status:       EffectStatus                 = EnumField(EffectStatus, default=EffectStatus.PENDING)
     verified_at:         datetime.datetime | None      = peewee.DateTimeField(null=True)
     reconciliation_note: str | None                    = peewee.TextField(null=True)
+    # 迁移 0026：效果的业务身份快照。源状态事件 id 记下“基于哪一次流转”，
+    # 原/目标状态记下“转成了什么”；三项一起才能复核同键是否对应同一次转换。
+    status_version:      int | None                    = peewee.IntegerField(null=True)
+    from_status:         str | None                    = peewee.CharField(null=True)
+    to_status:           str | None                    = peewee.CharField(null=True)
+    # 产生这次流转的运行标识；跨 Run 核对与审计都用它，但不是唯一键的一部分。
+    run_id:              str | None                    = peewee.CharField(null=True)
+    # 人工核查证据：与 0024 对 task_runs 的做法一致，保留“谁、何时、依据什么”的结论。
+    reconciled_by:       str | None                    = peewee.TextField(null=True)
+    reconciled_at:       datetime.datetime | None      = peewee.DateTimeField(null=True)
 
     class Meta:
         table_name = "task_effects"

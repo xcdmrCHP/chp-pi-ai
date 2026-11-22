@@ -513,18 +513,19 @@ async def test_claim_collaboration_task_delegates_to_service(consumer):
 
 
 @pytest.mark.asyncio
-async def test_claim_collaboration_task_swallows_errors(consumer):
-    """认领置位失败不应抛出（不阻断任务执行）。"""
+async def test_claim_collaboration_task_propagates_errors(consumer):
+    """认领置位失败必须上抛：吞掉会让"任务被副作用阻断"的执行继续跑完整轮。"""
     with patch("service.taskService.claim_task", new=AsyncMock(side_effect=RuntimeError("boom"))):
-        await consumer._claim_collaboration_task(42)  # 不应抛出
+        with pytest.raises(RuntimeError):
+            await consumer._claim_collaboration_task(42)
 
 
 @pytest.mark.asyncio
-async def test_consume_continues_when_claim_task_raises(consumer, mock_gt_agent, mock_turn_runner):
-    """fail-safe 可红（#68）：认领置位抛异常 ⇒ consume 不中断、任务照常执行完成。
+async def test_consume_fails_job_when_claim_task_raises(consumer, mock_gt_agent, mock_turn_runner):
+    """认领置位抛异常 ⇒ 本轮不执行、job 记失败。
 
-    判据 = 「不改唤醒链路」：认领置位（`claim_task`）异常绝不能中断 consume 循环。
-    负对照：若去掉 `_claim_collaboration_task` 的 try/except（异常上抛）⇒ 本用例转红。
+    认领失败现在意味着任务被副作用阻断（UNKNOWN）或账本不可读；继续执行会让闸门失效，
+    因此消费循环必须走失败分支，而不是"照常执行完成"。
     """
     pending_task = MagicMock(spec=GtScheduleJob)
     pending_task.id = 100
@@ -548,6 +549,42 @@ async def test_consume_continues_when_claim_task_raises(consumer, mock_gt_agent,
             with patch("service.taskService.claim_task", new=AsyncMock(side_effect=RuntimeError("claim boom"))):
                 await consumer.consume()  # 不应抛出
 
-    # 任务照常执行完成（不因认领失败被中断）
-    mock_turn_runner.run_task_turn.assert_awaited_once_with(running_task)
-    mock_manager.update_job_status.assert_any_await(100, ScheduleJobStatus.COMPLETED)
+    # 本轮不执行，job 进入失败分支并保留原因
+    mock_turn_runner.run_task_turn.assert_not_called()
+    mock_manager.update_job_status.assert_any_await(
+        100, ScheduleJobStatus.FAILED, error_message="claim boom",
+    )
+
+
+@pytest.mark.asyncio
+async def test_consume_blocks_when_reconciliation_gate_unreadable(
+    consumer, mock_turn_runner, reconciliation_gate, single_job_queue, monkeypatch,
+):
+    """闸门不可读时必须阻断执行，而不是当成"不需要核查"放行。
+
+    没有证据就执行，等于在数据库抖动期间重跑可能已生效的外部操作；
+    正确处置是本轮 job 失败并等人工处理。
+    """
+    errors = []
+
+    def capture_error(error_message, error_code):
+        """保留真实异常，便于断言错误码而不只是文案。"""
+        error = TogoException(error_message, error_code)
+        errors.append(error)
+        return error
+
+    reconciliation_gate.side_effect = TogoException(
+        "无法确认待核查状态", piDriver.ERROR_PI_RUN_LEDGER_UNAVAILABLE,
+    )
+    monkeypatch.setattr(consumer_module, "TogoException", capture_error)
+
+    await consumer.consume()
+
+    job = single_job_queue.job
+    assert job.status == ScheduleJobStatus.FAILED
+    mock_turn_runner.run_task_turn.assert_not_called()
+    single_job_queue.update.assert_awaited_once_with(
+        job.id, ScheduleJobStatus.FAILED, error_message=job.error_message,
+    )
+    # 错误码由 taskRunService 的闸门函数负责（其单测覆盖），这里只锁定"不放行"。
+    assert "无法确认待核查状态" in (job.error_message or "")

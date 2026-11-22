@@ -43,7 +43,8 @@ def test_upgrade_preserves_existing_effect_and_unique_identity(tmp_path: Path) -
         )
         before = list(conn.execute("SELECT * FROM task_effects ORDER BY id"))
 
-    applied = db.migrate_database(db_path, migrations_dir=MIGRATIONS_DIR)
+    # 只升级到 0025：后续迁移（0026）会给同一张表加列，"SELECT *" 的行形状不再可比。
+    applied = db.migrate_database(db_path, migrations_dir=MIGRATIONS_DIR, up_to="26")
 
     assert MIGRATION_0025 in applied
     with sqlite3.connect(str(db_path)) as conn:
@@ -62,7 +63,7 @@ def test_upgrade_preserves_existing_effect_and_unique_identity(tmp_path: Path) -
     # 再次启动不应产生待执行迁移，也不应改动已有迁移历史和业务数据。
     with sqlite3.connect(str(db_path)) as conn:
         ledger_before = list(conn.execute("SELECT * FROM _migrations ORDER BY id"))
-    assert db.migrate_database(db_path, migrations_dir=MIGRATIONS_DIR) == []
+    assert db.migrate_database(db_path, migrations_dir=MIGRATIONS_DIR, up_to="26") == []
     with sqlite3.connect(str(db_path)) as conn:
         assert list(conn.execute("SELECT * FROM _migrations ORDER BY id")) == ledger_before
         assert list(conn.execute("SELECT * FROM task_effects ORDER BY id")) == before
@@ -73,7 +74,8 @@ def test_fresh_database_has_task_status_index(tmp_path: Path) -> None:
     """确保全新安装与存量升级得到相同的索引结构。"""
     db_path = tmp_path / "fresh.db"
 
-    applied = db.migrate_database(db_path, migrations_dir=MIGRATIONS_DIR)
+    # 只升级到 0025：后续迁移（0026）会给同一张表加列，"SELECT *" 的行形状不再可比。
+    applied = db.migrate_database(db_path, migrations_dir=MIGRATIONS_DIR, up_to="26")
 
     assert MIGRATION_0025 in applied
     with sqlite3.connect(str(db_path)) as conn:

@@ -101,3 +101,47 @@ async def release(agent_id: int, run_id: str) -> bool:
         .aio_execute()
     )
     return bool(updated)
+
+
+async def renew(agent_id: int, run_id: str, lease_epoch: int) -> bool:
+    """续期自己持有的租约；返回是否仍持有。
+
+    必须同时匹配 `run_id` 与 `lease_epoch`：只看 agent 会把新持有者的租约续长，
+    等于帮被接管的旧执行者续命；只看 run_id 则挡不住"代次已推进但 run 号相同"
+    的重放。返回 False 表示所有权已经丢失，调用方应停止续期并让后续校验拒绝。
+    """
+    updated = await (
+        GtAgentRunLease
+        .update(
+            lease_until=SQL(f"datetime('now', '+{LEASE_TTL_SECONDS} seconds')"),
+            updated_at=SQL("datetime('now')"),
+        )
+        .where(
+            (GtAgentRunLease.agent_id == agent_id)
+            & (GtAgentRunLease.run_id == run_id)
+            & (GtAgentRunLease.lease_epoch == lease_epoch)
+        )
+        .aio_execute()
+    )
+    return bool(updated)
+
+
+async def owns(agent_id: int, run_id: str, lease_epoch: int) -> bool:
+    """判断当前执行者是否仍拥有租约（未过期且 agent/run/epoch 三者一致）。
+
+    工具执行前用它做**实时**校验：进程内记住的代次只能证明"当初拿到过"，
+    不能证明"现在还没有被接管"。过期比较交给数据库时间（同一条 WHERE），
+    避免进程时钟漂移，也避免"先读再比"的竞态窗口。
+    """
+    row = await (
+        GtAgentRunLease
+        .select(GtAgentRunLease.id)
+        .where(
+            (GtAgentRunLease.agent_id == agent_id)
+            & (GtAgentRunLease.run_id == run_id)
+            & (GtAgentRunLease.lease_epoch == lease_epoch)
+            & (GtAgentRunLease.lease_until > SQL("datetime('now')"))
+        )
+        .aio_first()
+    )
+    return row is not None

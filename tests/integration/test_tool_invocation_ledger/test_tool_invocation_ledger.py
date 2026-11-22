@@ -19,7 +19,7 @@ import pytest
 
 import service.ormService as ormService
 from constants import EffectStatus
-from dal.db import gtToolInvocationManager
+from dal.db import gtAgentRunLeaseManager, gtToolInvocationManager
 from model.dbModel.gtToolInvocation import GtToolInvocation
 from service import piToolBridgeService
 from tests.base import ServiceTestCase
@@ -161,6 +161,9 @@ class TestToolInvocationLedger(ServiceTestCase):
         context = piToolBridgeService.register_run(
             "job-11-a1", agent_id=1, team_id=1, lease_epoch=1, room_id=None, job_id=11,
         )
+        # 工具执行前会实时校验租约所有权，这里先建立一条真实租约，
+        # 否则用例测到的是"失去所有权"而不是"回执不可确认"。
+        assert await gtAgentRunLeaseManager.acquire(1, "job-11-a1", "test-owner") is not None
         record, _, _ = await gtToolInvocationManager.claim(
             run_id="job-11-a1", tool_call_id="call-x", tool_name="send_chat_msg",
             args={"room_name": "general", "msg": "hi"},
@@ -182,3 +185,65 @@ class TestToolInvocationLedger(ServiceTestCase):
         assert outcome.status == "rejected"
         assert "不可确认" in outcome.message
         assert outcome.completed is False
+
+
+class TestToolOwnershipGuard(ServiceTestCase):
+    """工具执行前的实时所有权校验：被接管后旧运行不得继续产生副作用。"""
+
+    @classmethod
+    async def async_setup_class(cls) -> None:
+        await ormService.startup(cls._get_test_db_path())
+
+    @classmethod
+    async def async_teardown_class(cls) -> None:
+        await ormService.shutdown()
+
+    async def _reset(self) -> None:
+        await GtToolInvocation.delete().aio_execute()
+        from model.dbModel.gtAgentRunLease import GtAgentRunLease
+
+        await GtAgentRunLease.delete().aio_execute()
+
+    async def test_takeover_rejects_old_run_tools(self) -> None:
+        """租约被另一 Run 接管后，旧 Run 的同参数工具调用必须被拒且不执行。"""
+        await self._reset()
+        first = await gtAgentRunLeaseManager.acquire(9, "job-9-a1", "owner-old")
+        assert first is not None
+        context = piToolBridgeService.register_run(
+            "job-9-a1", agent_id=9, team_id=1, lease_epoch=first, room_id=None, job_id=9,
+        )
+        # 模拟租约过期后被另一执行者接管：Ownership 已转移到 job-9-a2。
+        await gtAgentRunLeaseManager.release(9, "job-9-a1")
+        second = await gtAgentRunLeaseManager.acquire(9, "job-9-a2", "owner-new")
+        assert second is not None and second > first
+
+        executed: list[str] = []
+
+        from service import funcToolService
+
+        original = funcToolService.run_tool_call
+        started = False
+
+        async def fake_run_tool_call(function_args, tool_context=None):
+            """只要被执行就记录，用于证明拒绝发生在副作用之前。"""
+            executed.append("called")
+            return {"success": True, "message": "ok"}
+
+        funcToolService.run_tool_call = fake_run_tool_call  # type: ignore[assignment]
+        try:
+            started = True
+            outcome = await piToolBridgeService.execute_tool(
+                run_id="job-9-a1",
+                lease_epoch=context.lease_epoch,
+                tool_call_id="call-own",
+                tool_name="send_chat_msg",
+                args={"room_name": "general", "msg": "hi"},
+            )
+        finally:
+            if started:
+                funcToolService.run_tool_call = original  # type: ignore[assignment]
+            await piToolBridgeService.finalize_run("job-9-a1")
+
+        assert outcome.status == "rejected"
+        assert "失去租约" in outcome.message
+        assert executed == [], "被接管的运行不得再执行业务工具"

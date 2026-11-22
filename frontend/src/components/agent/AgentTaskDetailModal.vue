@@ -14,6 +14,7 @@ import { connectionState } from '../../appUiState';
 import type { AgentTask, AgentTaskDependencySummary, AgentTaskStatus } from '../../types';
 import { formatBackendDateTime } from '../../utils';
 import AgentTaskEventTimeline from './AgentTaskEventTimeline.vue';
+import TaskEffectPanel from './TaskEffectPanel.vue';
 import MarkdownContent from '../ui/MarkdownContent.vue';
 
 const props = defineProps<{
@@ -326,6 +327,9 @@ function requestClose(): void {
         </div>
 
         <div v-if="detailError" class="task-detail-modal__hint">{{ detailError }}</div>
+
+        <!-- 任务效果账本：状态流转的跨运行身份与 UNKNOWN 人工核查 -->
+        <TaskEffectPanel :task-id="taskId" />
 
         <AgentTaskEventTimeline
           :events="events"

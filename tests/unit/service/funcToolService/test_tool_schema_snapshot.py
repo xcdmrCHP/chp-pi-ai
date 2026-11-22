@@ -106,7 +106,8 @@ _DECLARED_PARAMETER_ORDER: dict[str, list[str]] = {
     # `task_id` 必填在前；`reviewer_id`（改人）与 `clear_fields`（撤销）在末尾
     # （老参数的位置与顺序一律不动，避免影响既有调用方的填充习惯）。
     "update_task": [
-        "task_id", "new_status", "note", "reviewer_id", "clear_fields",
+        # 状态版本放在末尾：老参数位置不变，新能力只追加。
+        "task_id", "new_status", "note", "reviewer_id", "clear_fields", "expected_status_version",
     ],
     "wake_up_agent": ["agent_name"],
     "web_search": ["query"],

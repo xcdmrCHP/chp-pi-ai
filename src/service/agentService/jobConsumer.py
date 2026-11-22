@@ -121,14 +121,14 @@ class JobConsumer:
     async def _claim_collaboration_task(self, agent_task_id: int) -> None:
         """认领置位（D5=(a)）：把 assignee 名下 `TODO` 的协作任务置为 `IN_PROGRESS`。
 
-        系统操作、幂等、不唤醒 / 不通知；异常只记录、不阻断任务执行。
+        系统操作、幂等、不唤醒 / 不通知。
+
+        **业务拒绝不再吞掉**：`claim_task` 现在会因"任务存在未核查副作用"或
+        "效果账本不可读"而拒绝。若仍按旧行为只记日志继续，就会在任务被阻断的情况下
+        照常执行整轮并改状态，闸门等于失效。因此这里只吞"任务不存在/已置位"这类
+        正常跳过，业务异常一律上抛，让 job 走失败分支并保留原因。
         """
-        try:
-            await taskService.claim_task(self.gt_agent.id, agent_task_id)
-        except Exception:
-            logger.exception(
-                f"认领置位失败（不影响任务执行）: agent_id={self.gt_agent.id}, agent_task_id={agent_task_id}"
-            )
+        await taskService.claim_task(self.gt_agent.id, agent_task_id)
 
     # ─── 消费循环 ─────────────────────────────────────────────
     async def consume(self) -> None:

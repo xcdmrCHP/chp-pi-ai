@@ -310,6 +310,42 @@ def _stub_ledger(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(piToolBridgeService.gtToolInvocationManager, "claim", fake_claim)
     monkeypatch.setattr(piToolBridgeService.gtToolInvocationManager, "finish", fake_finish)
 
+    async def fake_owns(agent_id: int, run_id: str, lease_epoch: int) -> bool:
+        """工具执行前的实时所有权校验同样依赖数据库，这里按"仍持有"放行。"""
+        return True
+
+    # 所有权判定的真实行为（被接管后拒绝）由 tests/integration/test_run_ledger 覆盖。
+    monkeypatch.setattr(piToolBridgeService.gtAgentRunLeaseManager, "owns", fake_owns)
+
+
+@pytest.fixture(autouse=True)
+def _stub_run_ledger(monkeypatch: pytest.MonkeyPatch):
+    """把运行账本替换成"总是认领成功"。
+
+    本文件不启动数据库；而账本不可用时驱动现在会**拒绝执行**（失败闭合），
+    不替换的话这些协议用例会在认领阶段就退出，测不到结算、中止与收尾行为。
+    账本真实行为由 `tests/integration/test_run_ledger` 覆盖。
+    """
+    from service import taskRunService
+
+    class _Claim:
+        run_id = "job-11-a1"
+        task_run_id = 1
+        lease_epoch = 1
+
+    async def fake_claim(*args, **kwargs):
+        return taskRunService.ClaimOutcome(claim=_Claim(), reason=taskRunService.CLAIMED)
+
+    async def fake_finish(*args, **kwargs):
+        return None
+
+    async def fake_mark_running(*args, **kwargs):
+        return None
+
+    monkeypatch.setattr(taskRunService, "claim", fake_claim)
+    monkeypatch.setattr(taskRunService, "finish", fake_finish)
+    monkeypatch.setattr(taskRunService, "mark_running", fake_mark_running)
+
 
 @pytest.mark.asyncio
 async def test_settle_rejects_success_without_business_signal() -> None:

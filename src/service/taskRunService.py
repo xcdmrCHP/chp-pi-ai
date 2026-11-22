@@ -21,6 +21,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from constants import (
+    ERROR_PI_RUN_LEDGER_UNAVAILABLE,
     ERROR_RECONCILIATION_NOT_RESOLVABLE,
     ERROR_RECONCILIATION_STALE_RUN,
     MessageBusTopic,
@@ -168,12 +169,25 @@ async def finish(
     status: TaskRunStatus,
     agent_id: int,
     error_category: str | None = None,
+    lease_epoch: int | None = None,
 ) -> None:
-    """写运行终态并释放租约。失败只告警。"""
+    """写运行终态并释放租约。失败只告警。
+
+    传 `lease_epoch` 时终态写入自带代次条件：被接管后的旧执行者迟到结算不会
+    覆盖新一轮记录（日志会写明跳过）。释放租约本来就按 run_id 条件，旧执行者
+    不会把新持有者的租约清掉。
+    """
     committed = False
     try:
-        await gtTaskRunManager.finish(run_id, status=status, error_category=error_category)
-        committed = True
+        committed = await gtTaskRunManager.finish(
+            run_id, status=status, error_category=error_category, lease_epoch=lease_epoch,
+        )
+        if not committed and lease_epoch is not None:
+            # 代次不匹配：本轮已失去写入资格，不能把"未写入"伪装成已结算。
+            logger.warning(
+                "[PI] 运行终态未写入（代次或状态已变化，跳过覆盖）: run_id=%s epoch=%s status=%s",
+                run_id, lease_epoch, status.name,
+            )
     except Exception:
         logger.exception("[PI] 运行终态写入失败: run_id=%s status=%s", run_id, status.name)
     try:
@@ -211,14 +225,18 @@ def to_run_status(runtime_status: str) -> TaskRunStatus:
 async def needs_reconciliation(job_id: int) -> bool:
     """该 job 上一次运行是否停在待核查；用于挡住无人工介入的重复认领。
 
-    账本不可用时按"否"处理：不能凭空断言需要核查，否则一次数据库抖动会让所有 job 跑不动。
-    这个失败默认是有意的取舍 —— 前提是闸门本身仍被消费层调用（见 `JobConsumer`）。
+    失败闭合：账本读不出来时**不能**当成"不需要核查"。没有证据就放行，等于在
+    数据库抖动期间重新执行可能已生效的外部操作；宁可让本轮 job 失败并等人处理。
+    因此读失败会抛 `TogoException`，消费层按失败分支处理（job 记 FAILED）。
     """
     try:
         return await gtTaskRunManager.needs_reconciliation(job_id)
-    except Exception:
-        logger.exception("[PI] 待核查判定失败（按否处理）: job_id=%s", job_id)
-        return False
+    except Exception as exc:
+        logger.error("[PI] 待核查闸门读取失败，按阻断处理: job_id=%s error=%s", job_id, exc)
+        raise TogoException(
+            f"无法确认 job_id={job_id} 是否仍有待核查运行，已阻断自动执行（账本不可读）",
+            ERROR_PI_RUN_LEDGER_UNAVAILABLE,
+        ) from exc
 
 
 async def resolve_reconciliation(

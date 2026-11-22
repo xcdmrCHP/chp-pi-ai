@@ -167,8 +167,12 @@ class TestRunLedger(ServiceTestCase):
         assert outcome.reason == taskRunService.BUSY
         assert outcome.claim is None
 
-    async def test_claim_reports_ledger_error_without_blocking(self):
-        """账本写失败时返回 ledger_error：没有证据表明别人在跑，不该停掉 Agent。"""
+    async def test_claim_reports_ledger_error_so_caller_blocks(self):
+        """账本写失败时返回 ledger_error：调用方必须据此拒绝执行，而不是继续跑。
+
+        没有运行记录就没有代次与回执依据，继续执行等于放弃 fencing 与恢复能力；
+        这里锁定"结论可区分"，拒绝执行由驱动断言（见 piDriver 的领取分支）。
+        """
         await self._reset()
 
         async def boom(*args, **kwargs):
@@ -237,3 +241,79 @@ class TestRunLedger(ServiceTestCase):
 def test_to_run_status_maps_runtime_strings(runtime_status: str, expected: TaskRunStatus):
     """运行时状态串到账本枚举的映射（纯函数）。"""
     assert taskRunService.to_run_status(runtime_status) == expected
+
+
+class TestLeaseOwnership(ServiceTestCase):
+    """租约续期与代次条件结算：被接管的旧执行者不能再续租，也不能覆盖终态。"""
+
+    @classmethod
+    async def async_setup_class(cls) -> None:
+        await ormService.startup(cls._get_test_db_path())
+
+    @classmethod
+    async def async_teardown_class(cls) -> None:
+        await ormService.shutdown()
+
+    async def _reset(self) -> None:
+        await GtAgentRunLease.delete().aio_execute()
+        await GtTaskRun.delete().aio_execute()
+
+    async def test_renew_extends_only_own_lease(self) -> None:
+        """持有者可以续期；代次不匹配或已释放时续期失败。"""
+        await self._reset()
+        epoch = await gtAgentRunLeaseManager.acquire(3, "job-3-a1", "owner-a")
+        assert epoch is not None
+
+        assert await gtAgentRunLeaseManager.renew(3, "job-3-a1", epoch) is True
+        # 旧代次不能续新租约（模拟被接管后的迟到续期）。
+        assert await gtAgentRunLeaseManager.renew(3, "job-3-a1", epoch - 1) is False
+
+        await gtAgentRunLeaseManager.release(3, "job-3-a1")
+        assert await gtAgentRunLeaseManager.renew(3, "job-3-a1", epoch) is False
+
+    async def test_owns_requires_run_epoch_and_validity(self) -> None:
+        """所有权判定必须三者一致且未过期，避免拿"曾经拥有"当"现在拥有"。"""
+        await self._reset()
+        epoch = await gtAgentRunLeaseManager.acquire(4, "job-4-a1", "owner-b")
+        assert epoch is not None
+
+        assert await gtAgentRunLeaseManager.owns(4, "job-4-a1", epoch) is True
+        assert await gtAgentRunLeaseManager.owns(4, "job-4-a2", epoch) is False
+        assert await gtAgentRunLeaseManager.owns(4, "job-4-a1", epoch + 1) is False
+
+        await gtAgentRunLeaseManager.release(4, "job-4-a1")
+        assert await gtAgentRunLeaseManager.owns(4, "job-4-a1", epoch) is False
+
+    async def test_finish_with_stale_epoch_does_not_overwrite(self) -> None:
+        """迟到的旧执行者不能用旧代次改写已有终态或新一轮记录。"""
+        await self._reset()
+        epoch = await gtAgentRunLeaseManager.acquire(5, "job-5-a1", "owner-c")
+        assert epoch is not None
+        await gtTaskRunManager.create_pending(
+            run_id="job-5-a1", job_id=5, job_attempt_no=1,
+            agent_id=5, team_id=1, lease_epoch=epoch,
+        )
+
+        written = await gtTaskRunManager.finish(
+            "job-5-a1", status=TaskRunStatus.SUCCEEDED, lease_epoch=epoch,
+        )
+        assert written is True
+        # 同一条记录已经是终态，旧代次再结算不得改写。
+        stale = await gtTaskRunManager.finish(
+            "job-5-a1", status=TaskRunStatus.FAILED, lease_epoch=epoch - 1,
+        )
+        assert stale is False
+        record = await gtTaskRunManager.get_by_run_id("job-5-a1")
+        assert record is not None and record.status == TaskRunStatus.SUCCEEDED
+
+    async def test_finish_without_epoch_keeps_legacy_behavior(self) -> None:
+        """不传代次时保持旧行为，避免历史调用点被迫一起改。"""
+        await self._reset()
+        await gtTaskRunManager.create_pending(
+            run_id="job-6-a1", job_id=6, job_attempt_no=1,
+            agent_id=6, team_id=1, lease_epoch=1,
+        )
+
+        assert await gtTaskRunManager.finish("job-6-a1", status=TaskRunStatus.FAILED) is True
+        record = await gtTaskRunManager.get_by_run_id("job-6-a1")
+        assert record is not None and record.status == TaskRunStatus.FAILED
