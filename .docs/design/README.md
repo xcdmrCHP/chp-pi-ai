@@ -59,6 +59,8 @@
 | V29 | Pi Runtime 接入与平台化 | 进行中（单 Agent 接入已落地，平台化未开工） |
 
 > 本表与 [roadmap.md](../plans/roadmap.md) 出现不一致时，以 roadmap 为准。
+>
+> 历史 V7 的 Team 隔离描述 Agent 组织及其数据作用域，不表示人类账号或租户。历史 V1 双 Agent 试验也不等于本次“chp-pi-ai 首个可用产品版本”；当前产品范围与验收见[产品蓝图](./2026-11-16-pi-runtime-integration/step1_product.md)，进度见[路线图](../plans/roadmap.md)。
 
 ---
 

@@ -1,13 +1,12 @@
 # Pi Runtime 接入与平台化：技术设计
 
-> 状态：plan（**部分已实现**）。单 Agent 的 Pi 接入已落地并在真实模型上验收；
-> 平台化能力（Project / Repository / Model Pool / TaskRun / Worktree / 决策 / 知识 / 自动集成）
-> 均**尚未实现**，不得当作现状引用。
+> 状态：plan（**部分已实现**）。单 Agent 的 Pi 接入已落地并在真实模型上验收。
+> 迁移 `0023_pi_run_ledger.sql` 已建立 `task_runs`，现有业务执行链已接入 Pi Run 账本。
+> 完整的项目编排与业务 Attempt 尚未实现，Project / Repository / Model Pool / Worktree / 决策 / 知识 / 自动集成仍是平台化目标。
 >
-> 已落地部分的事实以 [step4_contract.md](./step4_contract.md) 与 `.docs/current/` 为准；
-> 产品目标与验收见 [step1_product.md](./step1_product.md)；任务拆解见 [step3_tasks.md](./step3_tasks.md)。
-> §11 是 **P0.5 运行账本的待实施设计**，不是当前数据库结构或已经批准的迁移脚本；
-> 本轮只固化已确认的会话/并发/重试原则及可评审的数据契约，不代表开始实施。
+> 已落地部分的事实以 [step4_contract.md](./step4_contract.md) 与 `.docs/current/` 为准。
+> 产品目标与验收见 [step1_product.md](./step1_product.md)，任务拆解见 [step3_tasks.md](./step3_tasks.md)。
+> §11 的 P0.5 运行账本已部分落地，具体实现以当前代码与 0023–0025 迁移为准。其余约束是后续计划，尚未形成已交付的契约。
 
 ## 0. 落地状态速查
 
@@ -16,14 +15,14 @@
 | §1 | 所有权划分 | 已按此实现（Python 管业务，Node 管对话与工具循环） |
 | §2 | 进程与目录结构 | 部分：`pi-runtime/` 与 `piDriver.py` 已存在；`resources/` 尚未创建 |
 | §3 | 内部协议 | 部分：sessions / runs / events / abort / steer / tools.schema / tools.execute 已实现；`task_id`、`model_snapshot` 等字段未加 |
-| §4 | 早期平台化数据库蓝图 | 未实现；当前迁移已到 0023，P0.5 的实际落地顺序与字段以 §11 为准 |
-| §5 | 状态机 | 部分：TaskRun / Approval / Integration 未实现；Run 状态已在运行时实现 |
+| §4 | 早期平台化数据库蓝图 | 保留作设计参考。实际 DDL 以迁移为准，当前最新为 `0025_task_effect_status_index.sql` |
+| §5 | 状态机 | 部分：Pi Run 状态已接入业务账本，完整业务 Attempt、Approval 和 Integration 尚未实现 |
 | §6 | Workspace 与 Git | **未实现** |
 | §7 | Model Pool 与资源装配 | **未实现**（模型只支持 models.json 的单 provider 引用） |
 | §8 | 与现有实现的冲突决策 | 已全部落地（见 §8.1~§8.3） |
-| §9 | 安全与可靠性 | 部分：回环 + 内部 token + 幂等 + 租约校验已落地；预算、备份、WAL 压测未做 |
+| §9 | 安全与可靠性 | 部分：已接入回环、内部 token、工具幂等及基础租约校验。预算、备份、WAL 压测未完成 |
 | §10 | 已知风险 | 有效，新增风险见 step4_contract.md §10/§11/§12 |
-| §11 | P0.5 运行账本与作用域会话 | 待实施的专项设计；不属于已实现契约 |
+| §11 | P0.5 运行账本与作用域会话 | 部分落地：会话镜像、Run、Agent 租约、工具回执、事件采集与本地缓冲、终态落库后 ack、人工待核查解除已接线。`task_attempts` / `task_effects` 尚无写入方，完整续租、fencing 与失败时拒绝执行（fail-closed）仍未完成 |
 
 ## 1. 所有权划分（本设计的核心约束）
 
@@ -33,10 +32,18 @@ Pi SDK 自带完整的 Session、工具调用循环、上下文压缩与持久�
 |------|------|
 | 团队、部门、成员、房间、群聊、任务、依赖、验收、运行排队与调度 | Python（本仓） |
 | 模型对话、工具调用循环、上下文压缩、Pi Session 持久化、Skills/MCP/Extensions 运行 | Pi Runtime（Node） |
-| 实时活动展示 | Web 接收 Pi 事件后渲染 |
+| 实时活动展示 | 目标由 Web 接收并渲染 Pi 事件 |
 
-因此数据库计划保存业务作用域到 `session_ref` 的映射与运行账本；**当前**映射仍在 Node 的
-`sessions.index.json` 中。Pi 的事件可用于展示与审计，但**不得反向当作 Pi 的上下文来源**。
+Python 数据库已有业务作用域到 `session_ref` 的会话镜像及运行账本。Node 仍通过
+`sessions.index.json` 选择 `session_ref` 并管理 Pi Session。Pi 事件可用于展示与审计，禁止反向作为 Pi 的上下文来源。
+
+`a25e0546` 已提供事件 DAL 的 `list_page`（默认 50 条、最多 200 条）和 `piRunEventQueryService`
+的安全投影，完整性标记为 `unknown`。对 Web 的 HTTP 查询接口、WebSocket 推送和 UI 均未实现。
+
+V1 面向单人程序员，本地或自托管的单个实例由同一位程序员所有并操作。Team、Dept 和成员用于组织 Agent。
+同一人负责操作、审批与诊断，V1 无需多账号、RBAC 或独立运维账号，运行诊断也无需等待多用户授权系统。
+实例 token、Origin 校验和 Agent 工具权限继续保留，V1 完整开发闭环的目标与验收范围保持不变。
+见 [step1_product.md](./step1_product.md) 和 [roadmap](../../plans/roadmap.md)。
 
 ## 2. 进程与目录结构
 
@@ -45,7 +52,7 @@ repository/
 ├── src/                       # Python 控制层（现有代码沿用）
 │   └── service/agentService/driver/piDriver.py    # 新增：Pi 执行适配层
 ├── frontend/                  # 现有 Vue 3 Web
-├── assets/migrate/            # 当前最新迁移为 0022；后续从未占用编号开始
+├── assets/migrate/            # 当前最新为 0025_task_effect_status_index.sql，后续从未占用编号开始
 ├── pi-runtime/                # 新增：Node TypeScript 服务
 │   ├── src/server.ts
 │   ├── src/sessions/sessionRegistry.ts
@@ -114,11 +121,13 @@ repository/
 | `integration_batches` | `id`, `project_id`, `state`, `policy_version`, `created_at` |
 | `integration_items` | `batch_id`, `repository_id`, `old_target_commit`, `new_target_commit`, `state`, `evidence_json` |
 
-以上是早期平台化蓝图，不能直接作为 P0.5 的 DDL。当前最新迁移为
-`assets/migrate/0023_pi_run_ledger.sql`；后续必须从未占用的编号开始，先兼容
-旧数据再加强约束，**已发布版本的迁移内容不可修改**。P0.5 具体契约见 §11。
+以上字段属于早期平台化蓝图。现有 DDL 以实际迁移为准，当前最新为
+`assets/migrate/0025_task_effect_status_index.sql`。后续迁移必须从未占用的编号开始，
+先兼容旧数据再加强约束，**已发布版本的迁移内容不可修改**。P0.5 的落地状态见 §11。
 
 ## 5. 状态机
+
+Pi Run 状态已接入 `task_runs` 账本。下表保留平台化状态机目标，其中完整业务 Attempt、Approval 和 Integration 尚未实现。
 
 | 实体 | 状态 |
 |---|---|
@@ -193,7 +202,7 @@ P0.5 细化：`task_runs` 是一次实际 Pi 调用的运行记录，`task_attem
 
 现状 `AgentDriver` 要求实现 `host_managed_turn_loop`、`get_exec_env`、`enter_container`、`AgentTurnSetup`；其中 `host_managed_turn_loop` 被 `send_chat_msg` 的加急注入、`roomController`、`superviseController` 直接依赖。
 
-**决策**：Pi Driver 声明 `host_managed_turn_loop = **False**`（该属性为 True 时宿主管线会自己驱动调模型/跑工具，与 Pi 内部循环冲突，正是 §1 要避免的事），由 `run_task_turn` 把整轮交给运行时；并显式拒绝容器执行（与 Claude SDK Driver 一致）。
+**决策**：Pi Driver 声明 `host_managed_turn_loop = **False**`（该属性为 True 时宿主管线会自己驱动调模型/跑工具，与 Pi 内部循环冲突，正是 §1 要避免的事），由 `run_task_turn` 把整轮交给运行时。Pi Driver 拒绝通过 `enter_container` 切换执行环境。受控的 Docker 命令与文件工具已通过 `container_*` 接入，历史 Claude SDK Driver 已删除。
 
 加急消息走运行时的 `steer` 接口，但**不能复用 `host_managed_turn_loop` 作为判据**——现有代码用它判断"能否加急"，语义会冲突，需新增独立能力位。该结论已由 SPIKE 验证，见 `.docs/note/decisions/pi-runtime-adoption.md`。
 
@@ -218,10 +227,10 @@ P0.5 细化：`task_runs` 是一次实际 Pi 调用的运行记录，`task_attem
 |------|------|------|
 | 双 sidecar 打包 | 现有桌面形态是 Tauri → PyInstaller 后端；再加 Node（≥22.19）运行时，打包、生命周期、退出顺序都要重做 | 在 PR-002 就验证打包，不拖到发布阶段 |
 | Pi SDK 版本漂移 | 事件格式随小版本变化 | `eventAdapter.ts` 加契约测试 + 锁文件固定 |
-| 工期估计 | 蓝图基线 4 人 18-20 周；实际人力若不足需砍范围 | 先交付「单 Agent 经 Pi 跑通 + 看板」，其余按验证结果排期 |
+| 工期估计 | 蓝图以 4 人 18–20 周为估算基线，实际人力会影响交付排期 | 先验证「单 Agent 经 Pi 跑通 + 看板」里程碑，再按 V1 完整开发闭环安排后续交付 |
 | 自动合并到 main | 风险最高的一步 | 第一版默认目标分支为独立 `integration/*`，合并 main 需显式开启 |
 
-## 11. P0.5：运行账本与作用域会话（待实施）
+## 11. P0.5：运行账本与作用域会话（部分落地，后续约束仍为计划）
 
 > 本节只设计运行事实、恢复和审计基础设施；不在 P0.5 引入 Experience Store、
 > Skill 自动发布、策略自优化、热 Session 缓存或房间级切换。现有 Python
@@ -259,11 +268,11 @@ P0.5 细化：`task_runs` 是一次实际 Pi 调用的运行记录，`task_attem
 不得仅因房间不同就认为已隔离，阶段二完成后才具备会话层房间隔离。
 排队保留现有 job 顺序作为初始策略；长任务饥饿的公平性另外定义，不修改当前优先级。
 
-### 11.2 数据结构与约束（建表已落地，接线未做）
+### 11.2 数据结构与约束（已建表，部分业务接线）
 
-表结构已由 `assets/migrate/0023_pi_run_ledger.sql` 建立，模型在
+基础表结构由 `assets/migrate/0023_pi_run_ledger.sql` 建立，后续调整以 0024、0025 迁移为准。模型在
 `src/model/dbModel/gt{PiSession,TaskAttempt,TaskRun,AgentRunLease,ToolInvocation,TaskEffect,RunEvent}.py`。
-落地进度（分三步，避免一次改动同时动会话、调度与工具桥）：
+以下进度表记录业务接线，后文未落地的字段与约束仍按设计目标解读。
 
 | 步骤 | 内容 | 状态 |
 |------|------|------|
@@ -274,11 +283,10 @@ P0.5 细化：`task_runs` 是一次实际 Pi 调用的运行记录，`task_attem
 | 5 | Node 侧事件本地持久化缓冲 + Python 确认（ack） | **已完成** |
 | 6 | 事件确认延后到运行终态落库之后 | **已完成** |
 | 7 | 待核查的人工解除通道（含迁移 0024） | **已完成** |
-| 8 | `task_effects` | **暂不接入**：先确定各业务操作的稳定身份，逐类接入 |
+| 8 | `task_attempts` 与 `task_effects` | **尚无业务写入方**。任务级副作用需先确定各业务操作的稳定身份，再逐类接入 |
 
-已接线：`pi_sessions`、`agent_run_leases`、`task_runs`、`tool_invocations`、`run_events`。
-未接线：`task_effects`（任务级副作用账本）。工具调用的**运行上下文**
-（run → agent/房间/租约）仍在进程内存，重启后未结算的调用只能靠
+已接线的业务表包括 `pi_sessions`、`agent_run_leases`、`task_runs`、`tool_invocations` 和 `run_events`。
+工具调用的**运行上下文**（run → agent/房间/租约）仍在进程内存，重启后未结算的调用只能靠
 `tool_invocations` 的状态判断，因此需要人工核查。
 
 `run_events` 的写入方是 Python，Node 只生成事件与分配序号：数据库保持单一写入方，
@@ -425,6 +433,9 @@ Session 可以换代，业务任务身份、已完成的外部副作用和审计
 
 ### 11.3 事务、租约与副作用恢复
 
+当前已有 Agent 租约认领与基础校验。以下完整续租、接管与 fencing 约束仍属计划，
+租约或账本出错时拒绝执行的 fail-closed 行为也未完整落地。
+
 1. Python 在短事务中条件认领 job、确认 Agent 无有效租约、分配新的 `lease_epoch`
    与 run/attempt 记录，提交后才向 Node 启动 run。`agent_run_leases` 是跨进程互斥，
    当前每 Agent 一个 `JobConsumer` 仍保持。租约过期不等于旧 Worker 已停止，所有工具
@@ -478,10 +489,8 @@ Session 可以换代，业务任务身份、已完成的外部副作用和审计
 理由：代次的作用只是让下一次 `run_id` 变化以避开运行时幂等缓存；对待核查状态推进
 代次，等于把"可能已生效的外部操作"再执行一遍。
 
-仍未解决：`NEEDS_RECONCILIATION` 的 job 目前被记成 `FAILED`，而 `FAILED` 属于
-`get_first_unfinished_job` 的可认领集合，下一次触发仍会重新消费它。保持代次不变使
-重放只会命中缓存、不会重复副作用，但表现为"卡住且反复失败"。账本落地时须给待核查
-一个**不可自动认领**的独立状态，并把"人工确认后显式重跑"做成显式代次推进。
+当前 `NEEDS_RECONCILIATION` 的 job 仍可记为 `FAILED`。虽然 `FAILED` 在调度可认领集合内，
+消费层会拦截尚未解除待核查的 job。人工确认可重试后，由 §11.2 的解除入口显式推进 `pi_attempt`。
 迁移期保留旧 `pi_attempt` 作为既有 job 的读取回退，不能让 JSON 与新表各自推进。
 旧 job/会话只回填可验证的映射与状态，不能把缺少工具回执的历史 run 伪造为成功。
 

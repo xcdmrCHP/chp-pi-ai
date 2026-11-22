@@ -290,7 +290,7 @@ factory 位于 `driver/factory.py`。
 - **工具调用的运行上下文**（run → Agent/房间/租约）仍在进程内存；进程重启后未结算的调用只能靠
   `tool_invocations` 的状态判断，需人工核查，不自动重放。会话映射、租约、运行记录、工具回执与事件均已落库（迁移 0023/0024）。
 - `pi` driver 的加急（steer）未接线，能力位如实为 `False`：消息按普通消息送达，而不是静默丢弃。
-- 运行事件已落库，但尚未推送到前端（设计见
+- 运行事件已落库，并接入诊断页与显式 WS 订阅（设计见
   [运行事件推送](../../design/2026-11-20-ledger-followups/run-events-ui_design.md)）。
 - 任务级副作用去重（`task_effects`）表已建但无写入方；按类接入设计见
   [任务副作用去重](../../design/2026-11-20-ledger-followups/task-effects-identity_design.md)。

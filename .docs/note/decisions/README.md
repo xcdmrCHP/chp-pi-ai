@@ -27,5 +27,6 @@
 | [docs-governance-restructure.md](./docs-governance-restructure.md) | `docs/` → `.docs/` 的知识分层，以及 Agent 规则并入公开偏好 | current |
 | [pi-runtime-adoption.md](./pi-runtime-adoption.md) | Pi Runtime 接入决策：SPIKE 结论、真实验收暴露的三个缺陷、当前限制 | current |
 | [ledger-wiring.md](./ledger-wiring.md) | 运行账本接线取舍：闸门位置、事件确认顺序、失败闭合、解除语义 | current |
+| [single-developer-product-scope.md](./single-developer-product-scope.md) | 单人程序员产品边界与诊断访问纠偏 | current |
 
 相关：当前 Driver 实现的说明见 `../../current/04_agent/driver_architecture.md`。

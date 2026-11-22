@@ -2,6 +2,10 @@
 
 本目录存放 chp-pi-ai 的项目知识。它对人类与 AI Agent 一视同仁：人类读它了解现状与约定，Agent 读它决定怎么改代码。
 
+产品面向单人程序员：一人拥有本地或自托管实例，组织多个 Agent 开发软件。Team、Dept、成员指 Agent；不建设多账号、RBAC、人类团队或独立运维账号。实例认证、Agent 资源权限及危险操作审批仍保留。
+
+**chp-pi-ai 首个可用产品版本**的范围与门槛唯一入口是[产品蓝图](./design/2026-11-16-pi-runtime-integration/step1_product.md)，进度与顺序以[路线图](./plans/roadmap.md)为准。该产品 V1 不等于历史 V1 双 Agent 试验、V29 研发编号或软件版本号；未完成目标不得当作当前能力。用户同时是操作者、审批者与诊断使用者，运行诊断无需另建多用户授权体系。
+
 内容按**信息类型**分目录，不同类型不得混放。把「计划」当「已实现」、把「历史方案」当「当前事实」，是这份文档体系唯一要防的错误。
 
 ## 目录职责
@@ -46,6 +50,7 @@
 
 | 你要做什么 | 先读 |
 |------------|------|
+| 确定产品定位、V1 范围或下一步 | `design/2026-11-16-pi-runtime-integration/step1_product.md` → `plans/roadmap.md` → `design/2026-11-16-pi-runtime-integration/step3_tasks.md` |
 | 刚接手项目 | 根 `README.md` → 本文件 → `current/development.md` → `current/01_architecture/architecture.md` |
 | 改后端分层代码 | `project-preferences.md` → `current/02_mvc/` → `code-rule/` |
 | 改 Agent 调度 / 任务 / 记忆 | `current/04_agent/`（`scheduling_logic` → `task_lifecycle` → `token_compaction`） |
@@ -81,7 +86,7 @@
 
 ### plans/ 计划
 
-- `plans/roadmap.md`：版本演进、每版状态与设计文档索引
+- `plans/roadmap.md`：开头维护当前产品 V1 进度与差距；其后保留历史研发里程碑及设计文档索引
 - `plans/backlog/`：未实施的技术债与改造方案（前端去重清单、前端历史改动方案、Agent 体验改进建议）
 
 ### note/ 经验

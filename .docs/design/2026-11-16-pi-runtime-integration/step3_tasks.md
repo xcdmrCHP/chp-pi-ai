@@ -1,66 +1,74 @@
-# Pi Runtime 接入：开发任务表
+# Pi Runtime 与首个可用产品版本：开发任务表
 
-> 状态：plan（**PR-001~PR-004 的主体已完成**，其余未开工）。任务编号与 `step2_technical.md`
-> 章节对应；完成一项就把结论回写到 `.docs/current/`，不要只改本文。
+> 状态：plan（执行基础部分已实现，产品开发闭环未完成）。
 >
-> 完成状态以 `.docs/note/decisions/pi-runtime-adoption.md` 与
-> [`step4_contract.md`](./step4_contract.md) 为准（那两份记录已实现的事实）。
->
-> 产品与验收：[step1_product.md](./step1_product.md)｜技术设计：[step2_technical.md](./step2_technical.md)
+> 本轮按用户确认的单人程序员定位重排；现状基线为 `e6a2d941`。产品 V1 指 **chp-pi-ai 首个可用产品版本**，不是历史 V1 试验、V29 研发编号或软件版本号。
+> 产品范围与发布门槛以[产品蓝图](./step1_product.md)为准，实施状态与顺序以[路线图](../../plans/roadmap.md)为准；[技术设计](./step2_technical.md)及[执行契约](./step4_contract.md)中的目标条款需对照代码，不视为全部已实现。
 
-## 0. 先行验证项（不属于正式工单）
+## 0. 已有基础与历史验证
 
-蓝图一次性铺开 14 个工单，但其中三个前提未经验证，先做一个**一次性原型**（不建议计入正式 PR 编号，验证完可保留或丢弃）：
+既有 SPIKE 验证了 Pi Driver、sidecar 生命周期和 Python 唯一业务消费链的可行性，结论见[接入决策](../../note/decisions/pi-runtime-adoption.md)。早期将租约字段放在 Run 上的设想已被独立 `agent_run_leases` 取代；不是当前结构。
 
-| 编号 | 目的 | 验收信号 |
-|---|---|---|
-| SPIKE-1 | 确认 Pi Driver 能否落在现有 `AgentDriver` 抽象内 | Python 侧 `DriverType.PI` 能跑一个 turn，Pi 调 `send_chat_msg` + `finish_action` 由 Python 校验执行 |
-| SPIKE-2 | 确认 Node sidecar 的启动/退出可被现有生命周期管理 | 父进程退出后 Node 与后端都正常收尾，无孤儿进程 |
-| SPIKE-3 | 确认 `task_runs` 与 `schedule_jobs` 的关系可行 | 一个 job 对应一个 run，租约字段落在 run 上，消费链仍只有 `JobConsumer` |
+| 基础 | 当前状态 | 未完成或需继续验收 |
+|------|----------|--------------------|
+| Pi-only 执行 | Driver、真实模型链路、工具桥、停止、Session JSONL、源码/Docker 生命周期已有实现 | 目标部署环境的最终版本端到端验收；macOS 包体未真机验证，不将全部平台打包一并设为本地 Web V1 门槛 |
+| Session | Agent 级普通轮次、Agent×Task 任务会话复用，Python 镜像记录 | DB 权威恢复、房间级隔离未做；索引丢失风险须覆盖恢复验收 |
+| 账本 | 0023/0024 的会话镜像、Agent 租约、Run、工具回执、事件与人工核查审计已接线 | `task_attempts` 和 `task_effects` 仍无业务写入方；租约续期、条件结算和失败闭合不完整 |
+| 运行事件 | Node 缓冲、Python 拉取入库及终态后 ack；安全查询、`/runs/*` 接口、WS 显式订阅与诊断页已接 | 完整性仍只报告 `unknown`；订阅/队列上限只在单测与本地冒烟中验证，未做目标环境压测 |
+| 任务效果索引 | 0025 已补 `(task_id, effect_status)` | 补索引不代表任务效果已认领或已去重 |
+| Agent 资源 | 私有 memory、文件式 Skills、受控 Docker 工具 | 不等于项目 Knowledge、Experience Store 或任务级 Worktree |
 
-SPIKE 结论已写入 [`.docs/note/decisions/pi-runtime-adoption.md`](../../note/decisions/pi-runtime-adoption.md)：三项均可行，其中 `host_managed_turn_loop` 的取值与本文件早期判断相反（必须为 `False`），Node 运行时打包需提前到 PR-002。
+以上是代码与既有验证的范围，不沿用旧工单“其余未开工”或“全量通过即产品完成”的推断。后续代码变更需重新运行相应验证。
 
-## 1. 阶段计划
+## 1. 下一阶段实施批次
 
-| 阶段 | 周期 | 工作 | 验收 |
-|---|---|---|---|
-| A 基础准备 | 第 1 周 | Fork 基线、测试基准、CI、依赖锁定、兼容开关 | 现有 Web 能启动，现有测试可执行 |
-| B Pi 接入 | 第 2～4 周 | Node Runtime、Pi Driver、事件流、工具桥接、Session | 单 Agent 能从 Web 执行、停止、恢复 |
-| C 项目模型 | 第 5～7 周 | Project、Repository、Model Pool、策略与迁移 | 非 Git 根项目能配置多仓库与模型池 |
-| D 编排与并行 | 第 8～11 周 | TaskRun、租约、看板、调度、Worktree | 两名 Worker 独立工作且信息互通 |
-| E 决策与知识 | 第 12～15 周 | Frontdesk、Lead、Advisor、Decision、Document、Knowledge | 用户审批后可恢复受阻任务；文档在数据库 |
-| F 验收与集成 | 第 16～18 周 | Reviewer、自动测试、IntegrationBatch、自动合并 | 正常变更自动进入目标分支，失败保留记录 |
-| G 验证发布 | 第 19～20 周 | 故障演练、备份恢复、并发压测、打包 | 完成真实端到端场景并通过恢复测试 |
+单人指产品使用者，不表示缩减为聊天试验。执行者数量和工期按实际资源估计，不再以早期四人二十周估算承诺日期。
 
-> 人力提示：以上是按 4 人全职估算。单人推进时应只保留 A + B + PR-009（看板），C 之后按 SPIKE 结论重排。
+| 批次 | 工作 | 前置与边界 | 可验收交付 |
+|------|------|------------|------------|
+| A 诊断与可操作恢复（已实现） | 已接 HTTP 查询、WS 显式订阅与 Vue 诊断页，展示 Run 真正终态与待核查操作 | 沿用单实例认证、Origin 与数据一致性校验；无多账号工程 | 已通过单元/集成与本地 HTTP 冒烟；目标环境压测与真实故障演练仍属批次 E |
+| B 任务与执行可靠性 | 明确状态流转业务版本和效果身份，再接 `task_effects`；补有效租约/写入凭证、失败闭合与未知结果核查 | 不将参数 hash 当业务身份；具体 `status_version` 必填契约、任务效果核查实现方式尚待专项设计，不预先承诺停机 CLI | 并发重复只做一次合法流转；合法再次送审不被跳过；DB 不可读不盲执行；租约过期或接管后旧执行者不能继续写 |
+| C 项目与隔离开发 | Project/Repository、任务绑定仓库、独立 Worktree、双 Worker、仓库锁、基础审查与本地集成 | 依赖 B 的所有权与恢复保证；可先落项目元数据 | 同项目两个仓库；2 Worker 并行改动、测试与审查；集成至 `integration/*`；用户脏工作区受保护 |
+| D 单人开发工作台 | 版本化需求与计划、结构化决策、项目文档知识、模型选择、预算与成本归因 | 随 C 按依赖增量交付；用户同时是操作者、审批者、诊断使用者 | 分歧可裁决、定向恢复；文档保留版本；实际模型/Token/费用可见；预算生效 |
+| E 集成与发布验收 | 多仓库失败恢复、Session/SQLite/Workspace 备份恢复、4 Agent 负载、本地 Web 安装升级验收 | A–D 的产品关键能力完成；选定部署形态，不要求所有桌面平台同时发布 | 真实两仓库需求从计划到审查与本地集成闭环；故障恢复、数据保全、授权及交付说明全部通过 |
 
-## 2. 工单
+A 与 B 的专项设计可并行，C 的项目模型可提前实现，但实际并行写代码不得绕过 B。D 中的预算检查需在最终并行负载验收前接通。Session DB 权威化若用于关闭恢复缺口，独立切换/回滚验收，不与多账号工程绑定。
 
-| 工单 | 依赖 | 目标代码/页面 | 可验收交付 |
-|---|---|---|---|
-| PR-001 基线 | 无 | 本仓 Fork、测试与 CI | **已完成**：既有测试全绿，Pi 有开关且默认关闭 |
-| PR-002 Runtime 骨架 | PR-001 | `pi-runtime/` | **已完成**：健康检查、Session、run、事件游标、abort/steer、sidecar 退出；Docker 与桌面打包脚本已接 |
-| PR-003 Pi Driver | PR-002 | `src/constants.py`、`agentService/driver/{factory,piDriver}.py` | **已完成**：`DriverType.PI` + 真实模型验收通过 |
-| PR-004 工具与事件 | PR-003 | `togoBridge.ts`、Python 内部工具接口、WebSocket | **部分完成**：工具 schema 下发、幂等执行、结算校验已通；**WebSocket 事件推送未做**，加急需 §11 接线 |
-| PR-005 Project/Repository | PR-001 | 模型、迁移、`projectService.py`、`repositoryService.py` | 创建普通目录项目，注册两个 Git 仓库 |
-| PR-006 Model Pool | PR-003、PR-005 | `modelPoolService.py`、Pi 模型解析、模型配置页 | 能力筛选、优先级/轮询、记录实际使用模型 |
-| PR-007 TaskRun | PR-004、PR-005 | `taskRunService.py`、`jobConsumer.py`、`schedulerService.py` | 原子认领、租约、恢复、去重与事件重放 |
-| PR-008 Worktree | PR-005、PR-007 | `workspaceManager.py`、工作区 UI | 两个任务独立 Worktree；任务可绑定多仓库 |
-| PR-009 看板与协作 | PR-007 | `taskService.py`、任务控制器、Vue 路由/任务页 | 创建、拆解、指派、依赖、讨论、运行详情 |
-| PR-010 决策 | PR-007、PR-009 | `decisionService.py`、`projectPolicyService.py`、收件箱 | 结构化提报、顾问咨询、批准后恢复 |
-| PR-011 知识 | PR-005、PR-010 | `knowledgeService.py`、文档页、Pi 工具 | 创建/更新/检索/版本化，默认不写 Git |
-| PR-012 集成 | PR-008、PR-010、PR-011 | `integrationService.py`、Reviewer、Git/测试执行器 | 测试、审查、目标分支锁、本地自动合并 |
-| PR-013 扩展管理 | PR-004、PR-006 | Skills、MCP、Extensions Web 配置 | 允许安装可信资源、探测连接与启用状态 |
-| PR-014 可靠性与发布 | 前述关键 PR | 端到端测试、备份、安装打包 | 故障注入与真实项目演示全部通过 |
+## 2. 既有 PR 编号的范围与状态映射
+
+保留旧编号供历史检索，不把原排期当当前承诺。新工单按上述批次继续拆分。
+
+| 既有工单 | 当前落地范围 | 下一项验收 |
+|----------|--------------|------------|
+| PR-001 基线 | Fork、测试与 CI 基础、默认关闭的 Pi 开关已有实现 | 每批按实际改动验证；历史全量结果不能代替最新基线 |
+| PR-002 Runtime | HTTP 协议、Session、事件游标、abort、生命周期和打包脚本已有实现 | 目标部署验收、Node 缓冲恢复；业务 steer 仍未接线 |
+| PR-003 Driver | Pi 为唯一 Driver，旧驱动已删，真实模型单链路已验 | 同 Agent 串行、跨 Run 恢复与正确失败传播 |
+| PR-004 工具与事件 | schema、回执账本、事件持久化、安全查询已有实现 | 批次 A；事件不得与 `agent_activities` 在 UI 重复应用 |
+| PR-005 Project/Repository | 尚未实现目标实体和项目入口 | 批次 C：普通目录项目与两个 Git 仓库 |
+| PR-006 模型 | Pi 模型配置已有，不等于完成 Model Pool | 批次 D：模型选择、实际用量和预算；池化策略按必要范围实现 |
+| PR-007 TaskRun | 运行账本部分先于 Project 落地 | 批次 B：补业务 Attempt/效果与所有权故障验收；不写“已全部可靠” |
+| PR-008 Worktree | 尚未实现任务级隔离 | 批次 C：两 Worker 独立 Worktree、仓库锁和产物关联 |
+| PR-009 看板与协作 | 已有层级任务、依赖和事件时间线 | 批次 C/D：项目化任务、运行详情、计划关联 |
+| PR-010 决策 | 结构化决策与单人审批尚未实现 | 批次 D：证据、用户裁决、定向恢复；不建设 RBAC |
+| PR-011 知识 | 现有 memory/Skills 不等于该工单 | 批次 D：项目文档知识版本、来源、检索与导出 |
+| PR-012 集成 | 尚未实现 | 批次 C/E：审查、测试、本地集成、部分失败恢复、脏工作区保护 |
+| PR-013 扩展 | 已有文件式 Skills；完整 MCP/Extensions 管理未实现 | V1 只交付需要且通过验收的可信资源，声明兼容范围；完整扩展市场不作为前置 |
+| PR-014 发布 | 有历史单链路验证，尚未完成产品发布验收 | 批次 E 的真实双仓库、并发、恢复与成本完整验收 |
 
 ## 3. 每个工单的共同要求
 
-- 数据库改动必须有迁移文件，且**不改已发布版本的迁移内容**。
-- 新增后端能力同步考虑 TUI 是否需要跟进（两个前端消费同一套 API）。
-- 涉及 Pi 事件的代码要有契约测试，防止 SDK 小版本变化静默破坏事件格式。
-- 涉及并发认领、租约、幂等的地方必须写并发测试，不能只测顺序路径。
-- 功能开关默认关闭，确认稳定后再翻转默认值。
+- 数据库改动增加新迁移，不改已提交迁移；0025 已落地，后续编号按仓库实际序列分配，不能沿用旧草稿的占位号。
+- 产品面向一个人，实例认证、Token、回环/Origin、Agent 工具权限和危险操作审批继续有效；Team 筛选是 Agent 数据导航，不引入人类团队权限矩阵。
+- HTTP/WS 只消费已经提交的账本视图，脱敏与分页有回归测试；未知完整性、缺口或状态冲突明确显示。
+- 涉及租约、工具回执、业务效果、恢复与认领的改动写并发和故障用例，尤其覆盖账本不可读、失效持有者与未知副作用。
+- 不以 `taskRunService.claim()` / `needs_reconciliation()` 当前 DB 异常放行作为安全保证；`gtAgentRunLeaseManager` 现只有认领/释放，续期及写入凭证需实现或验证。
+- 开发任务按授权使用 Worktree；默认本地目标 `integration/*`，更新 `main`、远程 push 分别取得显式授权，禁止覆盖用户脏工作区。
+- 同 Task 跨 attempt 优先复用 Session；换代不重置业务身份或副作用记录。普通房间仍 Agent 级，房间级迁移不冒充现状。
+- 已有 TUI 保持可用，不新增面向用户的 CLI，不把停机本地命令当作单人 Web 的核查产品入口。
+- 代码与文档同步记录当前事实、计划和验证范围；不凭文档变更宣称功能已发布。
 
-## 4. 完成判定
+## 4. 完成判定与延期项
 
-第一版可发布的最低条件（对应 step1 §7）：真实两仓库功能从需求走到本地合并成功；2 Worker 并发稳定；重启与断线可恢复；副作用工具重放不重复执行；用户未提交修改不被覆盖；成本可见。
+完成必须逐项通过[产品门槛](./step1_product.md#7-首个可用产品版本发布门槛)，不能以“账本收尾”代替完整产品验收：真实两仓库、版本化计划、双 Worker、审查与本地集成、4 Agent 负载、单人审批、文档知识版本、预算成本、脏工作区保护与备份恢复都在范围内。
+
+多账号、RBAC、人类团队管理和独立运维身份不在产品范围。在线策略学习、Experience Store 完整学习闭环、自动 Skill 发布、业务 steer、完整扩展市场和所有桌面平台同步发布不作为本地 Web V1 的前置。延期不取消实例访问安全、Agent 权限或未知副作用核查。

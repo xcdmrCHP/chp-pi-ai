@@ -1,4 +1,6 @@
 > 状态：plan（设计已评审，尚未实施）。本文属于 Pi 运行账本的后续阶段，定义 `pi_sessions` 从 Node/DB 双写切换为数据库权威的会话恢复协议。
+>
+> V1 面向单人程序员的本地单实例。Team / Dept 表示 Agent 组织，会话按业务归属隔离。实例所有者负责审批、核查和诊断。多账号、人类角色 RBAC、独立运维账号和企业租户授权均在产品范围之外。实例 Token、Python 与 Node 的内部认证、Agent 工具授权和任务归属校验继续适用。
 
 同目录设计：[运行事件推送](run-events-ui_design.md)、[任务副作用去重](task-effects-identity_design.md)。
 
@@ -10,7 +12,7 @@
 | `POST /internal/v1/sessions` 由 Node 按 scope 建/取会话；`/internal/v1/runs` 进入运行处理。 | `pi-runtime/src/server.ts:174`、`:194` | v2 拆分“DB 选 ref/Node 建文件”与“运行时只打开”。 |
 | Runtime 当前有 `session_file` 时打开，否则自动 `SessionManager.create()`。 | `pi-runtime/src/runs/runExecutor.ts:141`、`:142`、`:143` | 权威模式必须改为 open-only，缺失时报错，不能悄悄换新会话。 |
 | Python 先请求 Runtime 的完整会话记录，再调用 manager 写 `pi_sessions`；写库异常只告警。 | `src/service/piSessionService.py:61`、`:78`、`:97`、`:108`、`:124` | 现顺序是运行时先选、DB 跟随；切换后 DB 故障必须失败闭合。 |
-| `pi_sessions` 已有 ref、scope/generation、同 scope ACTIVE 的约束；`session_file` 和 `config_version` 均已存在。 | `assets/migrate/0023_pi_run_ledger.sql:46`、`:66`、`:69`、`:74`；`src/model/dbModel/gtPiSession.py:32`、`:40`、`:41`、`:43` | 0026 扩展当前表，不重建历史映射。 |
+| `pi_sessions` 已有 ref、scope/generation、同 scope ACTIVE 的约束，`session_file` 和 `config_version` 均已存在。当前最新迁移 0025 增加的是任务效果状态索引。 | [0023 会话表](../../../assets/migrate/0023_pi_run_ledger.sql)、[会话模型](../../../src/model/dbModel/gtPiSession.py)、[0025 状态索引](../../../assets/migrate/0025_task_effect_status_index.sql) | 权威化扩展当前表，保留历史映射。 |
 | `record_active()` 在 ref 改变时归档旧 ACTIVE 并插入新代次；该写入本身在事务中。 | `src/dal/db/gtPiSessionManager.py:71`、`:97`、`:105`、`:119` | 增加预留/完成两阶段，文件创建前不能把行标为 ACTIVE。 |
 | 当前 Runtime 客户端有 `(agent_id, scope_key)` 进程缓存，并调用 v1 创建接口；驱动随后关联 Run 与会话。 | `src/service/agentService/driver/piRuntimeClient.py:156`、`:170`；`src/service/agentService/driver/piDriver.py:223`、`:232` | 缓存只能优化，不能覆盖 DB 查询结果。 |
 | 运行时旧索引会把缺 `scopeKey` 的 task 记录排除出 scope 复用；任务 scope 通过 `task:<id>` 标识。 | `pi-runtime/src/sessions/sessionRegistry.ts:76`、`:78`；`src/service/piSessionService.py:40` | 旧 task 会话导入只归档，不猜任务归属续用。 |
@@ -19,7 +21,7 @@
 
 Python/SQLite 决定“哪个 ref 属于该作用域”，Node/Pi 只负责为已登记 ref 建立或打开对应 JSONL。首次创建先由数据库登记 `CREATING` 预留及租约，再由 Node 按指定 ref 幂等建文件，成功后事务内切换 ACTIVE。任何 DB 查询或写入失败均不得回退到 Node 自行创建。
 
-同作用域并发创建由首个提交 CREATING 的租约持有者获胜；其他请求等待同一 ref，租约过期后通过条件更新竞争接管。Run 并发仍由已有 Agent 执行租约处理：不能因为共用 session_ref 就允许多个 Run 同时写一个 JSONL。
+同作用域并发创建由首个提交 CREATING 的租约持有者获胜。其他请求等待同一 ref，租约过期后通过条件更新竞争接管。运行路径继续保持同一 Agent 串行，共用 session_ref 时应确保同一 JSONL 只有一个写入者。现有 Agent 执行租约和记账降级的边界见 [P0.5 技术设计](../2026-11-16-pi-runtime-integration/step2_technical.md#113-事务租约与副作用恢复)。
 
 ### 首期必需
 
@@ -55,9 +57,9 @@ Python/SQLite 决定“哪个 ref 属于该作用域”，Node/Pi 只负责为�
 
 ## schema 变更
 
-**会话权威化使用迁移 0026，排在任务效果迁移 0025 之后；不得复用 0024。** 0024 已是现存的 `task_runs` 人工核查解除迁移，已部署数据库按序执行；重复使用 0024 会造成迁移漏跑或版本分叉。顺序固定为 `0024` 现有核查字段 → `0025` 任务效果首期 → `0026` `pi_sessions` 权威化。
+会话权威化迁移尚未发布，按实现落地时下一未占用的编号新增。若本方案先落地，目前可用 0026。若任务效果字段扩展先占用 0026，则使用 0027 或届时的空闲编号。两项工作的编号随合入顺序变化，已发布的 0023–0025 保持原样。
 
-0026 在 `pi_sessions` 增加 `CREATING` 状态所需租约字段（如 owner、lease expiry、失败原因）及针对 CREATING 的 scope 部分唯一索引。保留当前 ACTIVE 部分唯一索引、generation 唯一约束和历史行；预留/完成通过状态变更，不在文件未确认时伪造 ACTIVE。相对 locator 迁移归入后续阶段，可另增字段或在核对完存量路径后转换现有列。
+新迁移在 `pi_sessions` 增加 `CREATING` 状态所需租约字段（如 owner、lease expiry、失败原因）及针对 CREATING 的 scope 部分唯一索引。保留当前 ACTIVE 部分唯一索引、generation 唯一约束和历史行。文件确认后才激活预留记录。相对 locator 迁移归入后续阶段，可另增字段或在核对完存量路径后转换现有列。
 
 ## 不一致恢复
 
@@ -105,7 +107,7 @@ Python/SQLite 决定“哪个 ref 属于该作用域”，Node/Pi 只负责为�
 2. **路径定位符：建议默认将 `session_file` 迁为相对 Runtime `dataDir` 的 locator；待确认是否接受。** 越界旧路径人工核查，不自动迁入。
 3. **文件丢失：建议默认曾运行过的会话文件缺失时阻断并人工核查；待确认是否接受。** 不自动新建代次来掩盖历史丢失。
 4. **配置版本：建议默认 `config_version` 当前仅审计，不据其换代；待确认是否接受。** 当前授权仍逐次校验。
-5. **部署模型：建议默认按单 Node 实例独占 `dataDir` 设计；待确认是否符合部署。** 若多 Node 共享目录，先补跨进程锁和验证。
+5. **部署模型。** V1 以单实例为产品边界。本方案按单 Node 独占 `dataDir` 设计。跨进程共享文件属于独立部署扩展，届时需要文件锁与并发验证。
 6. **回滚：建议默认回滚需要维护窗口，不支持双 allocator；待确认是否接受。** 维护窗口内暂停新 Run 并由单一角色接管。
 
 ## 验收用例
@@ -115,7 +117,7 @@ Python/SQLite 决定“哪个 ref 属于该作用域”，Node/Pi 只负责为�
 - Node 重启且内存/index 丢失，但 DB ACTIVE 与文件有效：同 ref 恢复运行；DB 不可用时不得通过 v1/index 兜底。
 - 首次运行尚未产生 JSONL 时按原 ref 初始化；曾运行后删除或损坏文件则阻断并告警，不 fallback create。
 - 多份 JSONL、路径越界、ref/owner 冲突均给出明确错误，不随意择一打开。
-- 同 Agent 并发 Run 仍只由现有 Agent 租约放行一个，不允许并发写同一 JSONL。
+- 同 Agent 并发 Run 至多放行一个。覆盖创建、恢复和降级分支，验证同一 JSONL 始终只有一个写入者。
 - 旧 task 无 scope 导入为归档记录且不可被后续任务选为 ACTIVE；未知归属文件进入孤儿清单。
 - `config_version` 改变但文件有效时沿用 ACTIVE ref；运行使用当前配置和当前 Python 工具授权。
 - 维护窗口演练从 DB 导出当前映射并回滚至单一 Node allocator；校验 DB 新记录未丢失且没有双 allocator。
