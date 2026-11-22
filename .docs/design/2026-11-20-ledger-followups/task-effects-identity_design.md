@@ -1,4 +1,4 @@
-> 状态：plan（设计已评审，尚未实施）。本文描述任务状态副作用的跨 Run 身份与待核查边界。
+> 状态：plan（一期已实现：`update_task` 状态流转的效果身份、UNKNOWN 阻断与人工核查；二期房间投递未做）。本文描述任务状态副作用的跨 Run 身份与待核查边界。
 >
 > V1 面向单人程序员的本地单实例。Team / Dept 表示 Agent 组织，作用域用于归属与隔离。实例所有者负责审批、核查与诊断。多账号、人类角色 RBAC、独立运维账号和企业租户授权均在产品范围之外。保留实例访问控制、Agent 工具权限和任务归属校验。
 
@@ -9,7 +9,7 @@
 | 事实 | 可核查依据 | 设计影响 |
 |---|---|---|
 | 0023 已建立 `task_effects` 及 `(task_id, effect_key)` 唯一索引。0024 为 `task_runs` 添加人工核查字段。0025 已显式创建 `(task_id, effect_status)` 普通索引，与模型声明一致。 | [0023 建表](../../../assets/migrate/0023_pi_run_ledger.sql)、[0024 核查字段](../../../assets/migrate/0024_reconciliation_resolution.sql)、[0025 状态索引](../../../assets/migrate/0025_task_effect_status_index.sql)、[效果模型](../../../src/model/dbModel/gtTaskEffect.py) | 现有库升级后已有两个索引，后续字段另起迁移。 |
-| `task_effects` 尚无生产写入方。Run/job 核查仍由现有接口处理。 | [任务服务](../../../src/service/taskService.py)、[工具桥](../../../src/service/piToolBridgeService.py)、[Run 核查入口](../../../src/controller/reconciliationController.py) | 跨 Run 的任务效果认领、阻断和核查属于本计划。 |
+| 迁移 0026 补齐 `status_version` / 原目标状态 / `run_id` / 核查审计列；`update_task` 的真实流转已接入效果认领，Run/job 核查仍走 0024 接口。 | [0026 迁移](../../../assets/migrate/0026_task_effect_identity.sql)、[效果服务](../../../src/service/taskEffectService.py)、[效果入口](../../../src/controller/taskEffectController.py) | 二期（房间投递、DONE 通知）仍未接线。 |
 | 工具调用账本按 `(run_id, tool_call_id)` 唯一认领，成功回执才可重放；未决状态不允许再次执行。 | `src/dal/db/gtToolInvocationManager.py:58`、`:83`、`:111` | 运行级回执不能代替跨 Run 任务级身份。 |
 | 当前工具桥只为 `send_chat_msg`、`container_bash`、`container_write_file` 生成运行调用效果键；这些键只是工具名与参数哈希，不代表业务意图。 | `src/service/piToolBridgeService.py:271`、`:357`、`:375` | 参数相同不等于业务动作相同，不能据此跨 Run 去重。 |
 | `update_task` 已由服务层实现；真实状态变更经 `_transition_with_event()` 在事务中更新状态并追加事件，评论和验收人变更有独立语义。 | `src/service/funcToolService/tools.py:1243`；`src/service/taskService.py:364`、`:379`、`:382`、`:549`、`:677` | 首期只接状态流转，不能把评论/改验收人误当作副作用重放。 |
@@ -120,3 +120,15 @@
 - 两个不同任务使用相同的 effect key 字符串时各自独立；相同 task 下同键才由唯一约束竞争。
 - 手工核查已生效和已确认未生效两条路径均保留旧回执及证据，不删除历史行或生成新键绕过。
 - 对新增直接调用 `taskService` 的入口执行同样的去重与 UNKNOWN 阻断，不能只覆盖 Pi 的工具桥。
+
+## 一期实现记录（2026-11-22）
+
+| 能力 | 位置 | 验证 |
+|---|---|---|
+| 效果身份 `v1:{task}:{version}:{from}->{to}`，事务内认领 | `taskEffectService.build_effect_key`、`taskService._transition_with_event` | 集成测试：重复只生效一次、旧版本冲突零写入 |
+| 带版本请求先判重放、再判自环评论 | `taskService.update_task` | 集成测试：重放返回重复而不新增评论 |
+| UNKNOWN 阻断该任务自动变更（含系统认领/自动推进），读失败阻断 | `taskEffectService.is_task_blocked` | 集成测试覆盖两条阻断路径 |
+| 人工核查 HTTP + 任务详情面板 | `controller/taskEffectController.py`、`frontend/src/components/agent/TaskEffectPanel.vue` | 控制器单测 + 前端 API 测试 |
+| Pi 调用必须带 `expected_status_version` | `update_task` 工具与 service | 集成测试：缺失返回 `task_status_version_required` |
+
+仍未做：房间消息投递意图、DONE 自动通知的跨 Run 身份（二期），以及任务效果的历史裁剪策略。

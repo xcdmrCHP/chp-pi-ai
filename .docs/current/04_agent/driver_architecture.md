@@ -292,7 +292,7 @@ factory 位于 `driver/factory.py`。
 - `pi` driver 的加急（steer）未接线，能力位如实为 `False`：消息按普通消息送达，而不是静默丢弃。
 - 运行事件已落库，并接入诊断页与显式 WS 订阅（设计见
   [运行事件推送](../../design/2026-11-20-ledger-followups/run-events-ui_design.md)）。
-- 任务级副作用去重（`task_effects`）表已建但无写入方；按类接入设计见
+- 任务级副作用去重（`task_effects`）已接线 `update_task` 状态流转：按 (任务, 源状态事件, 原→目标) 认领，UNKNOWN 阻断该任务自动变更；设计见
   [任务副作用去重](../../design/2026-11-20-ledger-followups/task-effects-identity_design.md)。
 - 会话映射目前仍由 Node 主导（DB 跟随记录）；切换为数据库权威的方案见
   [会话账本权威化](../../design/2026-11-20-ledger-followups/sessions-authority_design.md)，尚未实施。
