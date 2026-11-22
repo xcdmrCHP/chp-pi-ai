@@ -10,6 +10,9 @@ const reconnectDelayMs = 3000;
 const connectTimeoutMs = 2000;
 
 const listeners = new Set<RealtimeListener>();
+// 诊断订阅等模块需要拿到未被 normalizer 裁剪的原始帧（run_events 等专用帧不进总线）
+type RawMessageListener = (payload: unknown) => void;
+const rawListeners = new Set<RawMessageListener>();
 
 let ws: WebSocket | null = null;
 let reconnectTimer: number | null = null;
@@ -183,6 +186,11 @@ function connectRealtimeSocket(): void {
         return;
       }
 
+      // 原始帧先送达诊断订阅方（自行校验 event/subscription_id），再走常规分发
+      for (const rawListener of rawListeners) {
+        rawListener(payload);
+      }
+
       const normalized = normalizeWsEventPayload(payload);
       if (normalized) {
         emitRealtimeEvent(normalized);
@@ -273,6 +281,28 @@ export function subscribeRealtimeEvents(listener: RealtimeListener): () => void 
   };
 }
 
+// 订阅原始帧（含 run_events_subscribed / run_events / 错误帧等诊断专用帧）
+export function subscribeRawRealtimeMessages(listener: RawMessageListener): () => void {
+  rawListeners.add(listener);
+  return () => {
+    rawListeners.delete(listener);
+  };
+}
+
+// 在当前连接上发送自定义帧（诊断订阅/退订）；连接未就绪时返回 false 由调用方重试
+export function sendRealtimeMessage(payload: Record<string, unknown>): boolean {
+  if (!ws || !socketOpen) {
+    return false;
+  }
+  ws.send(JSON.stringify(payload));
+  return true;
+}
+
+// 连接代次：每次重连自增，诊断订阅用它丢弃旧连接上的迟到帧
+export function getRealtimeConnectionEpoch(): number {
+  return activeSocketToken;
+}
+
 export function __resetWsClientForTests(): void {
   started = false;
   activeSocketToken += 1;
@@ -295,6 +325,7 @@ export function __resetWsClientForTests(): void {
   }
 
   listeners.clear();
+  rawListeners.clear();
   socketOpen = false;
   authSent = false;
   reconnectAttempt = 0;

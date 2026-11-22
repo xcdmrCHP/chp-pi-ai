@@ -10,6 +10,7 @@ from peewee import IntegrityError
 import service.ormService as ormService
 from constants import (
     ERROR_RECONCILIATION_NOT_RESOLVABLE,
+    ERROR_RECONCILIATION_STALE_RUN,
     ReconciliationResolution,
     ScheduleJobStatus,
     TaskRunStatus,
@@ -301,3 +302,95 @@ class TestReconciliationResolution(ServiceTestCase):
         old = await gtTaskRunManager.get_by_run_id(original.run_id)
         assert old is not None
         assert old.reconciled_at is None
+
+    async def test_stale_expected_run_id_is_rejected_without_writes(self) -> None:
+        """防止页面停留在旧一轮数据时，把刚产生的待核查运行误判成自己看到的那轮。
+
+        期望 Run 不匹配必须在同一事务内、写库之前拒绝：这样既不会写审计字段，
+        也不会推进 job 代次或改变 job 状态。
+        """
+        job, original = await self._make_job_with_run()
+
+        with pytest.raises(TogoException) as error:
+            await taskRunService.resolve_reconciliation(
+                job.id,
+                resolution=ReconciliationResolution.NO_EFFECT_RETRY,
+                note="旧页面提交的处置",
+                resolved_by="审核员己",
+                expected_run_id="job-999-a1",
+            )
+
+        assert error.value.error_code == ERROR_RECONCILIATION_STALE_RUN
+        unchanged = await gtTaskRunManager.get_by_run_id(original.run_id)
+        unchanged_job = await gtScheduleJobManager.get_job(job.id)
+        assert unchanged is not None
+        assert unchanged.reconciliation_resolution is None
+        assert unchanged.reconciled_by is None
+        assert unchanged.reconciled_at is None
+        assert await gtTaskRunManager.needs_reconciliation(job.id) is True
+        assert unchanged_job is not None
+        assert unchanged_job.task_data == job.task_data
+        assert unchanged_job.status == ScheduleJobStatus.FAILED
+        assert await GtTaskRun.select().where(GtTaskRun.job_id == job.id).aio_count() == 1
+
+    async def test_stale_expected_attempt_is_rejected_without_writes(self) -> None:
+        """防止代次已推进后，旧页面仍按上一代次解除新一轮运行。
+
+        代次以账本 `task_data.pi_attempt` 为准；不匹配时同样零写入。
+        """
+        job, original = await self._make_job_with_run()
+
+        with pytest.raises(TogoException) as error:
+            await taskRunService.resolve_reconciliation(
+                job.id,
+                resolution=ReconciliationResolution.EFFECT_CONFIRMED_DONE,
+                note="代次对不上的处置",
+                resolved_by="审核员庚",
+                expected_job_attempt_no=2,
+            )
+
+        assert error.value.error_code == ERROR_RECONCILIATION_STALE_RUN
+        unchanged = await gtTaskRunManager.get_by_run_id(original.run_id)
+        unchanged_job = await gtScheduleJobManager.get_job(job.id)
+        assert unchanged is not None
+        assert unchanged.reconciled_at is None
+        assert unchanged_job is not None
+        assert unchanged_job.status == ScheduleJobStatus.FAILED
+        assert unchanged_job.task_data == job.task_data
+
+    async def test_matching_expected_snapshot_resolves_once(self) -> None:
+        """快照一致时正常解除；同一快照的第二次请求必须被拒绝而不是重复推进。"""
+        job, original = await self._make_job_with_run()
+
+        run_id = await taskRunService.resolve_reconciliation(
+            job.id,
+            resolution=ReconciliationResolution.NO_EFFECT_RETRY,
+            note="按快照核对后确认未产生副作用",
+            resolved_by="审核员辛",
+            expected_run_id=original.run_id,
+            expected_job_attempt_no=1,
+        )
+
+        assert run_id == original.run_id
+        resolved = await gtTaskRunManager.get_by_run_id(original.run_id)
+        reloaded_job = await gtScheduleJobManager.get_job(job.id)
+        assert resolved is not None
+        assert resolved.reconciliation_resolution == "NO_EFFECT_RETRY"
+        assert resolved.reconciled_by == "审核员辛"
+        assert reloaded_job is not None
+        assert reloaded_job.task_data["pi_attempt"] == 2
+
+        with pytest.raises(TogoException) as error:
+            await taskRunService.resolve_reconciliation(
+                job.id,
+                resolution=ReconciliationResolution.NO_EFFECT_RETRY,
+                note="重复提交同一快照",
+                resolved_by="审核员辛",
+                expected_run_id=original.run_id,
+                expected_job_attempt_no=1,
+            )
+
+        assert error.value.error_code == ERROR_RECONCILIATION_NOT_RESOLVABLE
+        again_job = await gtScheduleJobManager.get_job(job.id)
+        assert again_job is not None
+        assert again_job.task_data["pi_attempt"] == 2, "重复请求不能把代次推进两次"

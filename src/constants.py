@@ -123,6 +123,8 @@ class MessageBusTopic(EnhanceEnum):
     TASK_CREATED = auto()              # 协作任务创建；payload: task(GtAgentTask)
     TASK_CHANGED = auto()              # 协作任务状态变更；payload: task(GtAgentTask), old_status(str)
     TASK_EVENT_APPENDED = auto()       # 任务事件追加（创建/流转/评论/系统推进）；payload: team_id(int), task(GtAgentTask), task_event(dict)
+    RUN_EVENTS_COMMITTED = auto()      # 运行事件批量落库提交完成；payload: run_id(str), written(int), through_seq(int)
+    RUN_STATE_CHANGED = auto()         # 运行账本状态变更（终态/核查解除）；payload: run_id(str), job_id(int)
 
 
 class RoomType(EnhanceEnum):
@@ -431,6 +433,9 @@ class TaskRunStatus(EnhanceEnum):
 
 # 待核查解除请求不满足当前运行状态时使用；防止误把普通运行静默标记为已核查。
 ERROR_RECONCILIATION_NOT_RESOLVABLE = "reconciliation_not_resolvable"
+# 待核查解除请求与账本实际状态不一致（run_id 或 Pi 代次已过期）时使用；防止把新的一轮
+# 运行误当成旧的那轮解除。事务内校验失败即整体回滚，零写入。
+ERROR_RECONCILIATION_STALE_RUN = "reconciliation_stale_run"
 
 
 class EffectStatus(EnhanceEnum):

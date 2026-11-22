@@ -636,3 +636,70 @@ async def test_runtime_client_preserves_http_error_status(status_code: int):
 
     assert caught.value.status_code == status_code
     assert f"HTTP {status_code}" in str(caught.value)
+
+
+class TestRunEventCommitNotification(ServiceTestCase):
+    """验证"提交后才唤醒"这条顺序语义。
+
+    WS 诊断订阅依赖 `RUN_EVENTS_COMMITTED` 只在事件事务提交成功后发出：
+    若在事务内或回滚后发布，订阅方会读到不存在的行，或把已回滚的批次当成新事件。
+    """
+
+    @classmethod
+    async def async_setup_class(cls):
+        await ormService.startup(cls._get_test_db_path())
+
+    @classmethod
+    async def async_teardown_class(cls):
+        await ormService.shutdown()
+
+    async def _reset(self) -> None:
+        await GtRunEvent.delete().aio_execute()
+
+    @pytest.mark.asyncio
+    async def test_collector_publishes_once_after_committed_batch(self):
+        """真实落库后发布一次；重放同一批（写入 0 条）不再发布。"""
+        await self._reset()
+        client = _FakeClient([[_event(1), _event(2)]], expected=2)
+        collector = RunEventCollector(client=client, run_id="job-1-a1")  # type: ignore[arg-type]
+
+        with patch("service.piRunEventService.publish") as publisher:
+            written = await collector.sync()
+            assert written == 2
+            # 发布发生在 append_batch 返回（事务已提交）之后，此时行一定可查。
+            assert await gtRunEventManager.count("job-1-a1") == 2
+            publisher.assert_called_once()
+            topic = publisher.call_args.args[0]
+            payload = publisher.call_args.kwargs
+            assert topic.name == "RUN_EVENTS_COMMITTED"
+            assert payload["run_id"] == "job-1-a1"
+            assert payload["written"] == 2
+            assert payload["through_seq"] == 2
+
+            # 重放同一批：没有新行，就不应再唤醒订阅方。
+            await collector.sync()
+            assert publisher.call_count == 1
+
+    @pytest.mark.asyncio
+    async def test_no_publish_when_nothing_written(self):
+        """无事件可写时不发唤醒，避免空转把订阅方变成高频轮询。"""
+        await self._reset()
+        client = _FakeClient([[]], expected=0)
+        collector = RunEventCollector(client=client, run_id="job-1-a1")  # type: ignore[arg-type]
+
+        with patch("service.piRunEventService.publish") as publisher:
+            assert await collector.sync() == 0
+            publisher.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_publish_failure_does_not_break_collection(self):
+        """唤醒只是通知：发布抛错不能把已成功落库的采集判成失败。"""
+        await self._reset()
+        client = _FakeClient([[_event(1)]], expected=1)
+        collector = RunEventCollector(client=client, run_id="job-1-a1")  # type: ignore[arg-type]
+
+        with patch("service.piRunEventService.publish", side_effect=RuntimeError("bus down")):
+            assert await collector.sync() == 1
+
+        assert collector.cursor == 1
+        assert await gtRunEventManager.count("job-1-a1") == 1

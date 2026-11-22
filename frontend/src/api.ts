@@ -217,7 +217,8 @@ export function getApiBaseUrl(): string {
   return runtimeBaseUrl;
 }
 
-function makeUrl(path: string): string {
+// 诊断等独立模块复用的底层请求与查询串构造函数（仅暴露能力，不承载业务）
+export function makeUrl(path: string): string {
   return runtimeBaseUrl ? `${runtimeBaseUrl}${path}` : path;
 }
 
@@ -230,7 +231,7 @@ function makeDisplayUrl(path: string): string {
   }
 }
 
-function withSearch(path: string, params: Record<string, string | number | undefined | null>): string {
+export function withSearch(path: string, params: Record<string, string | number | undefined | null>): string {
   const search = new URLSearchParams();
 
   for (const [key, value] of Object.entries(params)) {
@@ -255,7 +256,8 @@ function makeWsUrl(path: string): string {
   return `${protocol}//${window.location.host}${path}`;
 }
 
-async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
+// 诊断等独立模块复用的共享请求封装；业务错误语义由调用方按 status/error_code 解析
+export async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
   const requestUrl = makeUrl(path);
   const displayUrl = makeDisplayUrl(path);
   const token = getToken();
@@ -346,11 +348,16 @@ async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
         statusCode: response.status,
         detail: errorDetail,
       });
-      throw new Error(
+      // 把 error_code 与 HTTP 状态码挂在异常上：诊断接口需要区分「运行已变化」这类业务错误，
+      // 只靠中文描述判断不可靠，调用方也不应自行解析文案。
+      const requestError = new Error(
         errorDetail
           ? `Request failed: ${response.status} ${errorDetail}`
           : `Request failed: ${response.status}`,
-      );
+      ) as Error & { errorCode?: string; status?: number };
+      requestError.errorCode = errorCode;
+      requestError.status = response.status;
+      throw requestError;
     }
 
     if (!responseContentType.includes('application/json')) {

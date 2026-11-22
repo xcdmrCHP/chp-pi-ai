@@ -20,11 +20,19 @@ import socket
 from dataclasses import dataclass
 from typing import Any
 
-from constants import ERROR_RECONCILIATION_NOT_RESOLVABLE, ReconciliationResolution, ScheduleJobStatus, TaskRunStatus
+from constants import (
+    ERROR_RECONCILIATION_NOT_RESOLVABLE,
+    ERROR_RECONCILIATION_STALE_RUN,
+    MessageBusTopic,
+    ReconciliationResolution,
+    ScheduleJobStatus,
+    TaskRunStatus,
+)
 from dal.db import gtAgentRunLeaseManager, gtRoomManager, gtScheduleJobManager, gtTaskRunManager, gtTeamManager
 from exception import TogoException
 from model.dbModel.base import atomic
 from model.dbModel.gtScheduleJob import GtScheduleJob
+from service.messageBus import publish
 
 logger = logging.getLogger(__name__)
 
@@ -162,14 +170,29 @@ async def finish(
     error_category: str | None = None,
 ) -> None:
     """写运行终态并释放租约。失败只告警。"""
+    committed = False
     try:
         await gtTaskRunManager.finish(run_id, status=status, error_category=error_category)
+        committed = True
     except Exception:
         logger.exception("[PI] 运行终态写入失败: run_id=%s status=%s", run_id, status.name)
     try:
         await gtAgentRunLeaseManager.release(agent_id, run_id)
     except Exception:
         logger.exception("[PI] 租约释放失败（等待过期接管）: agent_id=%s run_id=%s", agent_id, run_id)
+    if not committed:
+        return
+    # 提交成功后才发总线通知；job_id 由账本行反查，避免调用方重复传递或传错。
+    # 发布失败只告警，绝不影响已落库的终态。
+    try:
+        run_row = await gtTaskRunManager.get_by_run_id(run_id)
+        publish(
+            MessageBusTopic.RUN_STATE_CHANGED,
+            run_id=run_id,
+            job_id=run_row.job_id if run_row is not None else None,
+        )
+    except Exception:
+        logger.exception("[PI] 运行状态总线通知失败: run_id=%s", run_id)
 
 
 def to_run_status(runtime_status: str) -> TaskRunStatus:
@@ -204,11 +227,17 @@ async def resolve_reconciliation(
     resolution: ReconciliationResolution,
     note: str,
     resolved_by: str = "",
+    expected_run_id: str | None = None,
+    expected_job_attempt_no: int | None = None,
 ) -> str:
     """人工解除待核查闸门；调用方必须已核对外部副作用，不能把它当自动重试捷径。
 
     ``NO_EFFECT_RETRY`` 只确认未产生副作用并推进 Pi 代次，供后续人工触发新运行；
     ``EFFECT_CONFIRMED_DONE`` 确认副作用已经生效并结束 job。两种路径都写完整审计字段。
+
+    ``expected_run_id`` / ``expected_job_attempt_no`` 是调用方提交请求时所看到的快照：
+    传入时必须在事务内与账本实际状态比对，不一致则零写入回滚，防止页面停留在
+    旧一轮数据时误把新一轮运行解除掉。不传则保持旧行为，向后兼容。
     """
     if not isinstance(resolution, ReconciliationResolution):
         raise TogoException(
@@ -234,6 +263,31 @@ async def resolve_reconciliation(
                 f"job_id={job_id} 不存在，无法解除待核查",
                 ERROR_RECONCILIATION_NOT_RESOLVABLE,
             )
+
+        # 快照一致性预条件：只在调用方明确传入时才校验，旧调用方不受影响。
+        # 校验放在写库之前且失败抛异常，事务上下文会整体回滚，保证零写入。
+        if expected_run_id is not None and latest.run_id != expected_run_id:
+            raise TogoException(
+                f"待核查运行已变化：账本当前是 {latest.run_id}，请求仍针对 {expected_run_id}，拒绝解除",
+                ERROR_RECONCILIATION_STALE_RUN,
+            )
+        if expected_job_attempt_no is not None:
+            # pi_attempt 与 run 的 job_attempt_no 来自同一来源；这里以账本字段为準，
+            # task_data 缺失或非法时不猜值，直接拒绝以便人工重新核对。
+            task_data = dict(job.task_data or {})
+            raw_attempt = task_data.get("pi_attempt")
+            try:
+                current_attempt = int(raw_attempt)  # type: ignore[arg-type]
+            except (TypeError, ValueError):
+                raise TogoException(
+                    f"job_id={job_id} 的 pi_attempt 无法解析（task_data={task_data!r}），无法校验代次一致性，拒绝解除",
+                    ERROR_RECONCILIATION_STALE_RUN,
+                ) from None
+            if current_attempt != expected_job_attempt_no:
+                raise TogoException(
+                    f"待核查运行代次已变化：账本当前 pi_attempt={current_attempt}，请求仍针对 {expected_job_attempt_no}，拒绝解除",
+                    ERROR_RECONCILIATION_STALE_RUN,
+                )
 
         now = datetime.datetime.now()
         updated = await gtTaskRunManager.resolve_reconciliation(
@@ -262,5 +316,15 @@ async def resolve_reconciliation(
             await gtScheduleJobManager.update_job_task_data(job_id, task_data)
         else:
             await gtScheduleJobManager.update_job_status(job_id, ScheduleJobStatus.COMPLETED)
+
+    # 提交成功后再发总线通知；发布失败只告警，绝不影响已落库的解除结果。
+    try:
+        publish(
+            MessageBusTopic.RUN_STATE_CHANGED,
+            run_id=latest.run_id,
+            job_id=job_id,
+        )
+    except Exception:
+        logger.exception("[PI] 待核查解除总线通知失败: run_id=%s", latest.run_id)
 
     return latest.run_id

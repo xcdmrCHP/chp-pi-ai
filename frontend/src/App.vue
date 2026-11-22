@@ -288,7 +288,9 @@ watch(
       return;
     }
 
-    if (routeTeamId === null || !findTeamById(routeTeamId)) {
+    // 运行诊断路由不依赖团队上下文，不做团队重定向
+    const isDiagnosticsRoute = typeof routeName === 'string' && routeName.startsWith('run-diagnostics');
+    if (!isDiagnosticsRoute && (routeTeamId === null || !findTeamById(routeTeamId))) {
       redirectToTeam(preferredTeamId.value ?? firstTeamId.value);
     }
   },
@@ -434,6 +436,18 @@ onBeforeUnmount(() => {
       <RouterView />
     </main>
 
+    <!-- 运行诊断入口：独立路由，不依赖团队上下文 -->
+    <button
+      type="button"
+      class="diagnostics-entry"
+      :title="t('diagnostics.entry')"
+      :aria-label="t('diagnostics.entry')"
+      @click="router.push({ name: 'run-diagnostics' }).catch(console.error)"
+    >
+      <i class="fa-solid fa-stethoscope" aria-hidden="true"></i>
+      <span>{{ t('diagnostics.entry') }}</span>
+    </button>
+
     <QuickInitModal
       v-if="showQuickInit"
       @skip="handleInitSkip"
@@ -504,6 +518,33 @@ onBeforeUnmount(() => {
 
 .workspace-settings {
   overflow-x: auto;
+}
+
+/* 运行诊断入口：固定在右下角的悬浮按钮，不随页面滚动 */
+.diagnostics-entry {
+  position: fixed;
+  right: 20px;
+  bottom: 20px;
+  z-index: 30;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 16px;
+  border: 1px solid var(--border-color, #d0d4dc);
+  border-radius: 999px;
+  background: var(--panel-bg, #ffffff);
+  color: var(--text-color, #1f2430);
+  cursor: pointer;
+  font-size: 13px;
+  box-shadow: 0 4px 16px rgba(15, 20, 34, 0.12);
+}
+
+.diagnostics-entry:hover {
+  border-color: var(--accent-color, #4c6ef5);
+}
+
+.diagnostics-entry i {
+  font-size: 14px;
 }
 
 :global(html.bp-console-mobile) .shell {

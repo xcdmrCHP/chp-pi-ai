@@ -94,6 +94,8 @@ async def append_batch(run_id: str, events: list[dict[str, Any]]) -> tuple[str, 
             await record.aio_save(force_insert=True)
             current = seq
             written += 1
+
+    # 这里只落库、不发总线：DAL 不得依赖 service 层，提交后的唤醒交给采集服务发出。
     return APPEND_OK, written
 
 

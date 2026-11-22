@@ -1,6 +1,8 @@
 import { createRouter, createWebHashHistory } from 'vue-router';
 import ConsolePage from './pages/ConsolePage.vue';
 import SettingsPage from './pages/SettingsPage.vue';
+import RunDiagnosticsPage from './pages/RunDiagnosticsPage.vue';
+import RunDetailPage from './pages/RunDetailPage.vue';
 
 const router = createRouter({
   // Tauri 自定义协议下非入口路径刷新不可靠，统一使用 hash 路由
@@ -29,6 +31,18 @@ const router = createRouter({
       path: '/teams/:teamId/settings/:section?',
       name: 'settings',
       component: SettingsPage,
+    },
+    {
+      // 运行诊断列表：不依赖具体团队，团队重定向 watch 对其豁免
+      path: '/diagnostics/runs',
+      name: 'run-diagnostics',
+      component: RunDiagnosticsPage,
+    },
+    {
+      // 运行诊断详情：runId 由页面自行加载，无需团队上下文
+      path: '/diagnostics/runs/:runId',
+      name: 'run-diagnostics-detail',
+      component: RunDetailPage,
     },
   ],
 });

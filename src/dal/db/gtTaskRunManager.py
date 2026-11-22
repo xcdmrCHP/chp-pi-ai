@@ -115,6 +115,72 @@ async def finish(
     )
 
 
+# 诊断列表硬上限：与控制器层的参数校验上限保持一致，防御未经过控制器的直接调用。
+_PAGE_HARD_LIMIT = 200
+
+
+def _validate_page_params(
+    *,
+    limit: int,
+    before_id: int | None,
+    team_id: int | None,
+    agent_id: int | None,
+    job_id: int | None,
+) -> None:
+    """严格校验分页与过滤参数。
+
+    诊断接口是只读面，但参数来自 URL，必须拒绝 bool（Python 里 bool 是 int 子类，
+    `True` 会被当 1 用而绕过校验）、负数与超上限值，避免生成无限或失控查询。
+    """
+    for name, value in (("limit", limit), ("before_id", before_id), ("team_id", team_id), ("agent_id", agent_id), ("job_id", job_id)):
+        if value is None:
+            continue
+        if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+            raise ValueError(f"{name} 必须是非负整数且不接受 bool")
+    if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1 or limit > _PAGE_HARD_LIMIT:
+        raise ValueError(f"limit 必须在 1..{_PAGE_HARD_LIMIT} 之间且不接受 bool")
+
+
+async def list_page(
+    *,
+    limit: int,
+    before_id: int | None = None,
+    team_id: int | None = None,
+    agent_id: int | None = None,
+    job_id: int | None = None,
+) -> tuple[list[GtTaskRun], bool]:
+    """按 `task_runs.id` 倒序的只读分页，返回 (页内记录, 是否还有更多)。
+
+    诊断列表面向运维排查，必须严格有界：limit 硬上限、游标向前翻页、过滤条件只收窄
+    不放大结果集。多取一条判断 `has_more`，避免前端再发一次总数查询。
+    """
+    _validate_page_params(
+        limit=limit, before_id=before_id, team_id=team_id, agent_id=agent_id, job_id=job_id,
+    )
+
+    query = GtTaskRun.select()
+    if before_id is not None:
+        # 游标语义：只看 id 更小的行，与“按 id 倒序”配合实现稳定的向前翻页。
+        query = query.where(GtTaskRun.id < before_id)  # type: ignore[attr-defined]
+    if team_id is not None:
+        query = query.where(GtTaskRun.team_id == team_id)
+    if agent_id is not None:
+        query = query.where(GtTaskRun.agent_id == agent_id)
+    if job_id is not None:
+        query = query.where(GtTaskRun.job_id == job_id)
+
+    # 数据库层就限流：先 limit(limit+1) 再取回，避免整表拉进内存后仅仅切片丢弃。
+    # 多取的一条只用于判断 has_more，不进入返回页。
+    rows = list(
+        await query
+        .order_by(GtTaskRun.id.desc())  # type: ignore[attr-defined]
+        .limit(limit + 1)
+        .aio_execute()
+    )
+    has_more = len(rows) > limit
+    return rows[:limit], has_more
+
+
 async def needs_reconciliation(job_id: int) -> bool:
     """该 job 上一次运行是否停在"需要人工核查"。
 

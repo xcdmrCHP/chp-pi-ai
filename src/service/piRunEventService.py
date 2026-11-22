@@ -18,8 +18,9 @@ import logging
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
-from constants import TaskRunStatus
+from constants import MessageBusTopic, TaskRunStatus
 from dal.db import gtRunEventManager, gtTaskRunManager
+from service.messageBus import publish
 
 if TYPE_CHECKING:
     from service.agentService.driver.piRuntimeClient import PiRuntimeClient
@@ -135,7 +136,22 @@ class RunEventCollector:
         if written:
             self.cursor = max(int(e.get("seq") or 0) for e in events)
             self.written += written
+            # append_batch 返回时事务已提交，此时发唤醒才能让订阅方读到已落库数据；
+            # 通知丢失只会延迟展示，周期兑底轮询会补上。
+            self._publish_committed(written)
         return written
+
+    def _publish_committed(self, written: int) -> None:
+        """事务提交后通知订阅方有新事件；发布失败只告警，不能影响采集与业务。"""
+        try:
+            publish(
+                MessageBusTopic.RUN_EVENTS_COMMITTED,
+                run_id=self.run_id,
+                written=written,
+                through_seq=self.cursor,
+            )
+        except Exception:
+            logger.exception("[PI-EVENTS] 事件提交唤醒失败: run_id=%s", self.run_id)
 
     async def finalize(self) -> dict[str, Any]:
         """停止后台拉取并做最后一次同步，返回采集摘要。
