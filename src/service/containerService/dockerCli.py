@@ -197,17 +197,21 @@ class DockerCli:
         必须按**进程组**杀（`start_new_session=True` 让子进程成为组长）：
         只 `process.kill()` 会留下 docker 派生的孙进程，它仍持有 stdout / stderr
         管道写端，`process.wait()` 等不到 EOF，于是清理自己又挂满超时。
-        """
-        # 先整组 SIGKILL：gs_id 由 start_new_session 保证等于子进程 pid
-        try:
-            if process.returncode is None:
-                os.killpg(process.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
-        except Exception:
-            logger.warning("docker 子进程组 kill 失败", exc_info=True)
 
-        # 再兜一层单进程 kill：进程组创建失败（老平台）时的退路
+        `killpg` / `SIGKILL` 是 POSIX 专有：win32 上**没有这两个符号**，直接引用会
+        AttributeError。这里用 `hasattr` 显式判断能力，而不是靠 `except AttributeError`
+        兜底 —— 后者会把"平台不支持"混进真实故障日志，排查时全是噪声。
+        """
+        if process.returncode is None and hasattr(os, "killpg") and hasattr(signal, "SIGKILL"):
+            # 先整组 SIGKILL：pgid 由 start_new_session 保证等于子进程 pid
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            except Exception:
+                logger.warning("docker 子进程组 kill 失败", exc_info=True)
+
+        # 再兜一层单进程 kill：进程组创建失败（老平台 / win32）时的退路
         try:
             if process.returncode is None:
                 process.kill()

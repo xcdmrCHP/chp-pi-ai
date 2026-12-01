@@ -170,8 +170,8 @@ class TestAgentsSave(_ApiServiceCase):
         # 保留 alice，新增 bob
         payload = {
             "agents": [
-                {"id": alice_id, "name": "alice", "role_template_id": template_id, "model": "", "driver": "native"},
-                {"id": None, "name": "bob", "role_template_id": template_id, "model": "", "driver": "native"},
+                {"id": alice_id, "name": "alice", "role_template_id": template_id, "model": "", "driver": "pi"},
+                {"id": None, "name": "bob", "role_template_id": template_id, "model": "", "driver": "pi"},
             ]
         }
 
@@ -207,7 +207,7 @@ class TestAgentsSave(_ApiServiceCase):
         # 更新 alice 的 model
         payload = {
             "agents": [
-                {"id": alice_id, "name": "alice", "role_template_id": template_id, "model": "gpt-4o", "driver": "native"},
+                {"id": alice_id, "name": "alice", "role_template_id": template_id, "model": "gpt-4o", "driver": "pi"},
             ]
         }
 
@@ -234,8 +234,8 @@ class TestAgentsSave(_ApiServiceCase):
         # 先创建 bob
         payload = {
             "agents": [
-                {"id": alice_id, "name": "alice", "role_template_id": template_id, "model": "", "driver": "native"},
-                {"id": None, "name": "bob", "role_template_id": template_id, "model": "", "driver": "native"},
+                {"id": alice_id, "name": "alice", "role_template_id": template_id, "model": "", "driver": "pi"},
+                {"id": None, "name": "bob", "role_template_id": template_id, "model": "", "driver": "pi"},
             ]
         }
         async with aiohttp.ClientSession() as client:
@@ -248,7 +248,7 @@ class TestAgentsSave(_ApiServiceCase):
         # 只保留 alice，bob 会被设为离职
         payload = {
             "agents": [
-                {"id": alice_id, "name": "alice", "role_template_id": template_id, "model": "", "driver": "native"},
+                {"id": alice_id, "name": "alice", "role_template_id": template_id, "model": "", "driver": "pi"},
             ]
         }
         async with aiohttp.ClientSession() as client:
@@ -281,8 +281,8 @@ class TestAgentsSave(_ApiServiceCase):
         # 创建 bob
         payload = {
             "agents": [
-                {"id": alice_id, "name": "alice", "role_template_id": template_id, "model": "", "driver": "native"},
-                {"id": None, "name": "bob", "role_template_id": template_id, "model": "", "driver": "native"},
+                {"id": alice_id, "name": "alice", "role_template_id": template_id, "model": "", "driver": "pi"},
+                {"id": None, "name": "bob", "role_template_id": template_id, "model": "", "driver": "pi"},
             ]
         }
         async with aiohttp.ClientSession() as client:
@@ -295,7 +295,7 @@ class TestAgentsSave(_ApiServiceCase):
         # 让 bob 离职
         payload = {
             "agents": [
-                {"id": alice_id, "name": "alice", "role_template_id": template_id, "model": "", "driver": "native"},
+                {"id": alice_id, "name": "alice", "role_template_id": template_id, "model": "", "driver": "pi"},
             ]
         }
         async with aiohttp.ClientSession() as client:
@@ -308,8 +308,8 @@ class TestAgentsSave(_ApiServiceCase):
         # 创建新的 bob（复用名字）
         payload = {
             "agents": [
-                {"id": alice_id, "name": "alice", "role_template_id": template_id, "model": "", "driver": "native"},
-                {"id": None, "name": "bob", "role_template_id": template_id, "model": "", "driver": "native"},
+                {"id": alice_id, "name": "alice", "role_template_id": template_id, "model": "", "driver": "pi"},
+                {"id": None, "name": "bob", "role_template_id": template_id, "model": "", "driver": "pi"},
             ]
         }
         async with aiohttp.ClientSession() as client:
@@ -335,8 +335,8 @@ class TestAgentsSave(_ApiServiceCase):
         # 两个同名成员
         payload = {
             "agents": [
-                {"id": alice_id, "name": "alice", "role_template_id": template_id, "model": "", "driver": "native"},
-                {"id": None, "name": "alice", "role_template_id": template_id, "model": "", "driver": "native"},
+                {"id": alice_id, "name": "alice", "role_template_id": template_id, "model": "", "driver": "pi"},
+                {"id": None, "name": "alice", "role_template_id": template_id, "model": "", "driver": "pi"},
             ]
         }
 
@@ -355,7 +355,7 @@ class TestAgentsSave(_ApiServiceCase):
 
         payload = {
             "agents": [
-                {"id": 99999, "name": "not_exist", "role_template_id": 1, "model": "", "driver": "native"},
+                {"id": 99999, "name": "not_exist", "role_template_id": 1, "model": "", "driver": "pi"},
             ]
         }
 

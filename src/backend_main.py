@@ -88,8 +88,8 @@ def _check_single_instance(ignore_pid: bool = False) -> None:
         os.kill(pid, 0)  # 进程存活则抛 OSError
         print(f"后端已在运行（PID {pid}），拒绝启动第二个实例。", file=sys.stderr)
         sys.exit(1)
-    except (FileNotFoundError, ValueError, ProcessLookupError):
-        pass  # 文件不存在、内容非法、进程不存在，均视为可启动
+    except (FileNotFoundError, ValueError, OSError):
+        pass  # 文件不存在、内容非法、进程不存在（Windows 为 WinError 87 的 OSError），均视为可启动
 
 
 def _write_pid(ignore_pid: bool = False) -> None:

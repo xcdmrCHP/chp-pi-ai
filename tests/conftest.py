@@ -20,15 +20,11 @@ def _use_host_loop_driver_for_tests():
 
     所以测试期把 factory 指向替身：业务逻辑覆盖不变，且不引入外部进程。
     Pi 驱动自身的行为由 `tests/integration/test_pi_runtime_spike/` 覆盖。
+
+    注入逻辑与后端子进程的 `sitecustomize` 共用 `tests.support.driver_injection`，
+    避免两条路径各自演化后行为不一致。
     """
-    from unittest.mock import patch
+    from tests.support.driver_injection import host_loop_driver_patch
 
-    from service.agentService.driver import factory as factory_module
-    from tests.support.host_loop_driver import HostLoopTestDriver
-
-    def _build(host, driver_config):  # noqa: ANN001 - 与生产签名保持一致
-        return HostLoopTestDriver(host, driver_config)
-
-    with patch.object(factory_module, "build_agent_driver", _build), \
-         patch("service.agentService.agentTurnRunner.build_agent_driver", _build):
+    with host_loop_driver_patch():
         yield

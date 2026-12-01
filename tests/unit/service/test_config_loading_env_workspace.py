@@ -20,7 +20,9 @@ def test_default_db_path_in_non_test_env(monkeypatch):
     monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
     monkeypatch.setenv("TEAMAGENT_ENV", "prod")
 
-    assert configUtil.get_db_path().endswith("data/data.db")
+    # 用 os.path.join 拼期望值：get_db_path 内部同样用它，Windows 上是反斜杠。
+    # 断言 "data/data.db" 会把平台分隔符差异误判成路径错误。
+    assert configUtil.get_db_path().endswith(os.path.join("data", "data.db"))
 
 
 
@@ -184,7 +186,8 @@ def test_get_default_team_workdir_uses_workspace_root():
         ],
     )
     resolved = setting.get_default_team_workdir("default")
-    assert resolved == "/tmp/workspaces/default"
+    # 被测函数用 os.path.join，期望值同样用；写死 "/" 在 Windows 上必假。
+    assert resolved == os.path.join("/tmp/workspaces", "default")
 
 
 
@@ -203,7 +206,7 @@ def test_get_default_team_workdir_joins_team_name():
         ],
     )
     resolved = setting.get_default_team_workdir("research")
-    assert resolved == "/tmp/workspaces/research"
+    assert resolved == os.path.join("/tmp/workspaces", "research")
 
 
 
@@ -243,7 +246,7 @@ def test_team_workdir_falls_back_to_default_when_empty():
         ],
     )
     resolved = team_workdir or setting.get_default_team_workdir("default")
-    assert resolved == "/tmp/workspaces/default"
+    assert resolved == os.path.join("/tmp/workspaces", "default")
 
 
 

@@ -16,6 +16,7 @@
 | [20260424_team_tree_editor_offboard_members_plan.md](./20260424_team_tree_editor_offboard_members_plan.md) | 团队组织树离职成员处理 | plan |
 | [20260426_frontend_quality_fix_plan.md](./20260426_frontend_quality_fix_plan.md) | 前端质量问题修复 | plan |
 | [20260505_frontend_test_gap_and_tech_debt_plan.md](./20260505_frontend_test_gap_and_tech_debt_plan.md) | 前端测试缺口与技术债治理 | plan |
+| [20261201_local_test_env_gaps_plan.md](./20261201_local_test_env_gaps_plan.md) | 本地测试基建与环境缺失项治理（`tests/api` 无法就绪、Windows 单测基线、mypy、跨平台脚本） | plan（P0 已落地，方案 3~8 待决策） |
 
 ## 与 design/ 的分工
 

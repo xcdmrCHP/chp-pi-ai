@@ -159,7 +159,7 @@ class TestTeamController(_ApiServiceCase):
                             "name": "tom",
                             "role_template_id": template_id,
                             "model": "gpt-4o",
-                            "driver": "native",
+                            "driver": "pi",
                         }
                     ]
                 },
@@ -178,7 +178,7 @@ class TestTeamController(_ApiServiceCase):
         tom = next(item["agent"] for item in agents_data["agents"] if item["agent"]["name"] == "tom")
         assert tom["role_template_id"] == template_id
         assert tom["model"] == "gpt-4o"
-        assert tom["driver"] == "native"
+        assert tom["driver"] == "pi"
         assert "display_name" not in tom
         assert "i18n" in tom
 
@@ -205,7 +205,7 @@ class TestTeamController(_ApiServiceCase):
                             "name": "tom",
                             "role_template_id": 99999999,
                             "model": "",
-                            "driver": "native",
+                            "driver": "pi",
                         }
                     ]
                 },

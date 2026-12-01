@@ -31,6 +31,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import posixpath
 from dataclasses import dataclass
 
 import appPaths
@@ -286,6 +287,11 @@ def _safe_rel_path(path: str) -> str:
 
     绝对路径与 `..` 逃逸都直接拒绝：容器里还有 `/tmp`、挂载的团队共享目录等，
     放任绝对路径等于把"只能在私有目录内操作"这条约束作废。
+
+    **必须用 POSIX 语义归一化**，不能用 `os.path.normpath`：后者在 win32 上把
+    `/` 换成反斜杠，而下面的越界判断是按 `../` 前缀写的，于是 Windows 上
+    `../other-agent/x` 会变成以反斜杠分隔的形式、判断恒为假，**逃逸检查整体失效**。
+    容器内路径本来就是 POSIX 语义（Linux 容器），用 `posixpath` 才是同一套规则。
     """
     cleaned = (path or "").strip()
     if not cleaned:
@@ -294,7 +300,13 @@ def _safe_rel_path(path: str) -> str:
         raise TogoException(
             f"只允许 Agent 私有目录内的相对路径: {cleaned}", ERROR_CONTAINER_EXEC_FAILED
         )
-    normalized = os.path.normpath(cleaned)
+    # 容器里反斜杠不是分隔符：出现它既可能是 Windows 习惯笔误，也可能是绕过
+    # 前缀检查的尝试。两种都直接拒绝，比"归一化后放行"更可预测。
+    if "\\" in cleaned:
+        raise TogoException(
+            f"路径请使用 POSIX 分隔符 `/`，不接受反斜杠: {cleaned}", ERROR_CONTAINER_EXEC_FAILED
+        )
+    normalized = posixpath.normpath(cleaned)
     if normalized == ".." or normalized.startswith("../"):
         raise TogoException(
             f"路径不允许跳出 Agent 私有目录: {cleaned}", ERROR_CONTAINER_EXEC_FAILED

@@ -8,6 +8,7 @@ import os
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 import unittest.mock as mock
 import urllib.request
@@ -41,6 +42,12 @@ from mock_llm_server import (
 from constants import OpenaiApiRole, EmployStatus, RoomType, SpecialAgent
 
 _SRC_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "../src"))
+# 仓库根目录：`tests.support` 是包，子进程要 `import tests.support.*` 就必须能
+# 从根目录出发，只加 `tests/` 会报 `ModuleNotFoundError: No module named 'tests'`。
+_REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+# 后端子进程的驱动注入入口（内含 sitecustomize.py），必须排在 PYTHONPATH 首位。
+_BACKEND_BOOTSTRAP_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "support", "backend_bootstrap")
+_BACKEND_LOG_DIR = os.path.join(tempfile.gettempdir(), "teamagent_backend_logs")
 _BACKEND_READY_TIMEOUT = 20
 _BASE_BACKEND_PORT = 18080
 _BASE_MOCK_LLM_PORT = 19876
@@ -170,6 +177,7 @@ class ServiceTestCase:
     backend_base_url: str = None
     _backend_proc: subprocess.Popen = None
     _backend_config_dir: str = None
+    _backend_log_file: str = None
 
     mock_llm_server: MockLLMServer = None
 
@@ -473,16 +481,40 @@ class ServiceTestCase:
 
     @classmethod
     def cleanup_sqlite_files(cls) -> None:
-        """删除测试 DB 文件（含后端子进程使用的 DB），并清空 agent 缓存。"""
+        """删除测试 DB 文件（含后端子进程使用的 DB），并清空 agent 缓存。
+
+        删除需要**有限次重试**：Windows 上连接关闭与文件句柄释放之间没有同步保证，
+        `remove` 常常命中 `PermissionError: [WinError 32]`（另一个程序正在使用）。
+        直接 `suppress` 会把「连接泄漏」这类真 bug 一起吞掉——正是它导致句柄一直不释放。
+        所以重试耗尽后要抛出来，让测试失败而不是静默带着脏库继续跑。
+        """
         gtAgentManager.clear_agent_cache()  # 避免缓存污染测试间数据
         paths = [cls._get_test_db_path()]
         setting = configUtil.load(cls._backend_config_dir).setting
         path = setting.db_path
         if path:
             paths.append(path if os.path.isabs(path) else os.path.abspath(os.path.join(_SRC_DIR, path)))
-        for p in paths:
-            with contextlib.suppress(FileNotFoundError):
-                os.remove(p)
+        for p in dict.fromkeys(paths):
+            cls._remove_sqlite_with_retry(p)
+
+    @staticmethod
+    def _remove_sqlite_with_retry(path: str, attempts: int = 10, interval: float = 0.2) -> None:
+        """删除单个 SQLite 文件，占用时短暂退避重试。
+
+        只在 Windows 上有必要（POSIX 允许删除已打开的文件），但逻辑不必分平台：
+        文件不存在时直接返回，POSIX 上首轮就成功，没有额外代价。
+        """
+        for remaining in range(attempts, 0, -1):
+            try:
+                os.remove(path)
+                return
+            except FileNotFoundError:
+                return
+            except PermissionError:
+                # 句柄还没释放：等待一小段时间再试，最后一轮仍失败就抛出。
+                if remaining == 1:
+                    raise
+                time.sleep(interval)
 
     @classmethod
     def prepare_sqlite_schema(cls) -> None:
@@ -503,9 +535,14 @@ class ServiceTestCase:
         _wait_port_released("127.0.0.1", port)
 
         env = os.environ.copy()
-        env["PYTHONPATH"] = _SRC_DIR
+        # `backend_bootstrap` 必须排在 `src` 之前：Python 启动时只认 `PYTHONPATH`
+        # 上**第一个**能提供 `sitecustomize` 的目录，我们要保证命中的是测试注入版，
+        # 而不是系统或第三方装的那份。
+        env["PYTHONPATH"] = os.pathsep.join([_BACKEND_BOOTSTRAP_DIR, _REPO_ROOT, _SRC_DIR])
         env["TEAMAGENT_ENV"] = "test"
         env["TEAMAGENT_DB_PATH"] = cls._get_test_db_path()
+        # 显式开关：只有测试拉起的后端进程才注入驱动替身，避免误伤开发实例。
+        env["TEAMAGENT_TEST_DRIVER_INJECTION"] = "1"
 
         if cls._backend_config_dir:
             env["TEAMAGENT_PRESET_DIR"] = cls._backend_config_dir
@@ -517,21 +554,27 @@ class ServiceTestCase:
         if cls._backend_config_dir:
             cmd += ["--config-dir", cls._backend_config_dir]
 
-        proc = subprocess.Popen(
-            cmd,
-            cwd=_SRC_DIR,
-            env=env,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-        )
+        # 日志重定向到临时文件而不是 PIPE：PIPE 只有 4~64KB 缓冲且必须在
+        # 启动期间被持续消费，否则后端写满缓冲就阻塞在日志上，永远走不到 listen。
+        # 文件没有这个问题，失败时还能完整取到最后 N 行。
+        log_path = cls._backend_log_path(port, cls.__name__)
+        with open(log_path, "wb") as log_file:
+            proc = subprocess.Popen(
+                cmd,
+                cwd=_SRC_DIR,
+                env=env,
+                stdin=subprocess.DEVNULL,
+                stdout=log_file,
+                stderr=subprocess.STDOUT,
+            )
 
         base_url = f"http://127.0.0.1:{port}"
         deadline = time.time() + _BACKEND_READY_TIMEOUT
         while time.time() < deadline:
             if proc.poll() is not None:
-                output = cls._tail_text(cls._read_process_output(proc))
+                output = cls._tail_text(cls._read_process_output(log_path))
                 raise RuntimeError(
-                    f"后端进程提前退出（code={proc.returncode}）\n{output}"
+                    f"后端进程提前退出（code={proc.returncode}，日志={log_path}）\n{output}"
                 )
             try:
                 _assert_tcp_ready("127.0.0.1", port, "后端", timeout=0.3)
@@ -548,10 +591,13 @@ class ServiceTestCase:
                 if proc.poll() is None:
                     proc.kill()
                     proc.wait(timeout=2)
-            output = cls._tail_text(cls._read_process_output(proc))
-            raise RuntimeError(f"后端服务在 {_BACKEND_READY_TIMEOUT}s 内未就绪\n{output}")
+            output = cls._tail_text(cls._read_process_output(log_path))
+            raise RuntimeError(
+                f"后端服务在 {_BACKEND_READY_TIMEOUT}s 内未就绪（日志={log_path}）\n{output}"
+            )
 
         cls._backend_proc = proc
+        cls._backend_log_file = log_path
         cls.backend_port = port
         cls.backend_base_url = base_url
 
@@ -573,6 +619,7 @@ class ServiceTestCase:
             cls.backend_port = None
             cls.backend_base_url = None
             cls._backend_config_dir = None
+            cls._backend_log_file = None
 
     @classmethod
     def _safe_cleanup_external_dependencies(cls):
@@ -590,16 +637,43 @@ class ServiceTestCase:
                 cls._stop_mock_llm()
 
     @staticmethod
-    def _read_process_output(proc: subprocess.Popen) -> str:
-        if proc.stdout is None:
-            return ""
-        try:
-            out = proc.stdout.read()
-        except Exception:
-            return ""
+    def _read_process_output(proc_or_path) -> str:
+        """读取后端子进程输出。
+
+        参数同时兼容旧的 `Popen` 与新的日志文件路径：旧调用方若仍在传进程对象，
+        退化为「尝试读其 stdout」，不至于 AttributeError；测试内部统一传路径。
+        """
+        path = proc_or_path if isinstance(proc_or_path, (str, os.PathLike)) else None
+        if path is not None:
+            try:
+                with open(path, "rb") as f:
+                    out = f.read()
+            except OSError:
+                return ""
+        else:
+            proc = proc_or_path
+            if getattr(proc, "stdout", None) is None:
+                return ""
+            try:
+                out = proc.stdout.read()
+            except Exception:
+                return ""
         if isinstance(out, bytes):
             return out.decode("utf-8", errors="replace")
         return out or ""
+
+    @staticmethod
+    def _backend_log_path(port: int, owner: str = "") -> str:
+        """按「worker + 端口 + 测试类」区分日志文件。
+
+        只按端口区分不够：不给 `-n` 时所有测试类共用 18080，后一个类启动会截断
+        前一个类的日志，导致失败现场被覆盖、只剩最后一份成功日志可看。
+        加上 owner（测试类名）后，每个类保留自己最后一次启动的输出。
+        """
+        os.makedirs(_BACKEND_LOG_DIR, exist_ok=True)
+        worker_id = os.environ.get("PYTEST_XDIST_WORKER", "main")
+        suffix = f"_{owner}" if owner else ""
+        return os.path.join(_BACKEND_LOG_DIR, f"backend_{worker_id}_{port}{suffix}.log")
 
     @staticmethod
     def _tail_text(text: str, max_lines: int = 30) -> str:

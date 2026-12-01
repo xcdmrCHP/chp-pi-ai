@@ -1,4 +1,5 @@
 import asyncio
+import os
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -191,8 +192,10 @@ async def test_main_waits_for_shutdown_event_and_runs_cleanup(monkeypatch):
 
     fake_server.listen.assert_called_once_with(9090, "127.0.0.1")
     fake_server.stop.assert_called_once_with()
+    # db_path 会被入口用 os.path.abspath 归一化（Windows 上 /tmp/test.db -> C:\tmp\test.db），
+    # 期望值必须同样归一化；写死 "/tmp/test.db" 只会把平台差异判成逻辑错误。
     assert migrate_calls == [
-        ("/tmp/test.db", {"workspace_root": "/tmp/workspace", "verbose": True}),
+        (os.path.abspath("/tmp/test.db"), {"workspace_root": "/tmp/workspace", "verbose": True}),
     ]
     assert startup_calls == [
         "migrateDatabase",

@@ -3,7 +3,7 @@ from typing import Any, Literal, Optional
 import asyncio
 import datetime
 import logging
-from zoneinfo import ZoneInfo
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from constants import (
     AgentStatus, ScheduleJobType, CONTAINER_SELF_MOUNT_PATH, CONTAINER_SHARED_MOUNT_PATH,
@@ -62,6 +62,20 @@ DEFAULT_EVENT_LIMIT = 3
 #   <其他字段>     — 结构化数据，字段名与语义一致，如 agents: list
 
 
+def _tzdata_available() -> bool:
+    """探测本机是否有时区数据库。
+
+    `ZoneInfoNotFoundError` 对「环境缺 tzdata」与「时区名不存在」是同一个异常，
+    只看异常类型分不出两者。用一定存在的 `UTC` 做一次探测即可区分：
+    UTC 都解析不了，才是真的缺数据。
+    """
+    try:
+        ZoneInfo("UTC")
+    except ZoneInfoNotFoundError:
+        return False
+    return True
+
+
 def get_time(timezone: Optional[str] = None) -> dict:
     """获取当前时间，返回格式化时间字符串。
 
@@ -71,10 +85,21 @@ def get_time(timezone: Optional[str] = None) -> dict:
     if timezone:
         try:
             tz = ZoneInfo(timezone)
-            now = datetime.datetime.now(tz)
-            return {"success": True, "message": f"当前时间（时区 {timezone}）: {now.strftime('%Y-%m-%d %H:%M:%S')}"}
+        except ZoneInfoNotFoundError:
+            # 区分「环境缺时区数据」与「用户传错时区名」：两者抛同一个异常，但处置
+            # 完全不同。报成"未知时区"会让 Agent 以为参数写错而反复重试同一个调用；
+            # 报成"缺 tzdata"又会让它在时区名确实拼错时去查服务端环境。
+            if not _tzdata_available():
+                logger.error("时区数据库缺失：无法解析 %r，请确认已安装 tzdata", timezone)
+                return {
+                    "success": False,
+                    "message": f"时区数据不可用（服务端缺少 tzdata），无法解析时区: {timezone}",
+                }
+            return {"success": False, "message": f"未知时区: {timezone}"}
         except Exception:
             return {"success": False, "message": f"未知时区: {timezone}"}
+        now = datetime.datetime.now(tz)
+        return {"success": True, "message": f"当前时间（时区 {timezone}）: {now.strftime('%Y-%m-%d %H:%M:%S')}"}
     else:
         now = datetime.datetime.now()
         return {"success": True, "message": f"当前本地时间: {now.strftime('%Y-%m-%d %H:%M:%S')}"}

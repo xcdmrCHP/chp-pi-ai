@@ -66,7 +66,9 @@ class TestQuickInit(_ApiServiceCase):
 
         assert data["initialized"] is False
         assert "message" in data
-        assert data["message"] == "当前未配置大模型服务"
+        # 文案包含 Pi Runtime 分支：两者都不可用时要说清"两条通路都不满足"，
+        # 否则只用 Pi 的用户会误以为系统坏着。
+        assert data["message"] == "当前未配置大模型服务，Pi Runtime 也不可用"
         assert "schedule_state" in data
 
     async def test_resume_schedule_returns_400_when_llm_service_missing(self):
@@ -76,7 +78,8 @@ class TestQuickInit(_ApiServiceCase):
                 data = await resp.json()
 
         assert data["error_code"] == "schedule_not_running"
-        assert data["error_desc"] == "未配置大模型服务，请到后台配置大模型服务"
+        # 与 schedulerService.start_schedule 的阻塞原因保持一致，见上方文案说明。
+        assert data["error_desc"] == "未配置大模型服务，且 Pi Runtime 不可用（未启用或未就绪），请在后台配置其中之一"
 
     async def test_quick_init_success(self):
         """快速初始化成功保存配置。"""

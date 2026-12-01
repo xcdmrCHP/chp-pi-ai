@@ -23,3 +23,8 @@ pyyaml~=6.0.3
 types-PyYAML~=6.0.12
 typing_extensions~=4.15.0
 cryptography<49.0.0
+# Windows 没有系统 tz 数据库，`zoneinfo.ZoneInfo("UTC")` 会抛 ZoneInfoNotFoundError。
+# 不加这个包，`get_time` 会把"服务器缺时区数据"报成"未知时区"，直接误导 Agent。
+# 无条件安装而不是 `sys_platform == "win32"`：精简 Linux 镜像同样可能不带 tzdata，
+# 与平台无关地声明依赖才能保证行为一致（代价约 350KB）。
+tzdata~=2026.2

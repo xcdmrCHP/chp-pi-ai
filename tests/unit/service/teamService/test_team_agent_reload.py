@@ -1,3 +1,4 @@
+import os
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -60,7 +61,9 @@ def test_resolve_team_workdir_falls_back_to_workspace_root() -> None:
 
     resolved = workspaceUtil.resolve_team_workdir(team.name, team.config, "/tmp/workspaces")
 
-    assert resolved == "/tmp/workspaces/default"
+    # 期望值必须用 os.path.join 拼：被测函数就是用它拼的，写死 "/" 等于把
+    # 「Windows 用反斜杠」这个平台事实当成失败。
+    assert resolved == os.path.join("/tmp/workspaces", "default")
 
 
 def test_agent_model_resolution_logic() -> None:
@@ -150,7 +153,9 @@ async def test_load_team_agents_allows_startup_without_available_llm(
 
     assert started == [11]
     assert 11 in core._agents
-    assert core._agents[11].agent_workdir == f"{tmp_path}/demo/agent/alice"
+    # agent_workdir 由被测代码用 os.path.join 拼成，期望值也要用同样方式拼，
+    # 否则 Windows 的 "\\" 与断言的 "/" 不一致会被误判成逻辑错误。
+    assert core._agents[11].agent_workdir == os.path.join(str(tmp_path), "demo", "agent", "alice")
 
 
 @pytest.mark.asyncio
