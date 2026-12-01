@@ -53,47 +53,61 @@ src/
 ├── version.py              # 版本号
 │
 ├── controller/             # HTTP 请求处理层（Tornado Handler）
+│   ├── baseController.py       # 基类：鉴权、来源检查、统一响应
 │   ├── agentController.py
 │   ├── roomController.py
 │   ├── teamController.py
 │   ├── deptController.py
 │   ├── roleTemplateController.py
 │   ├── configController.py
+│   ├── settingController.py
 │   ├── activityController.py
-│   └── wsController.py     # WebSocket 事件推送
+│   ├── taskController.py            # 协作任务详情与事件时间线
+│   ├── superviseController.py       # 监督指令
+│   ├── reconciliationController.py  # Run/job 待核查人工解除
+│   ├── runDiagnosticsController.py  # 运行诊断只读接口（/runs/*）
+│   ├── taskEffectController.py      # 任务效果读取与人工核查
+│   ├── piInternalToolsController.py # Pi Runtime 内部工具回调
+│   ├── initController.py / systemController.py / thirdPartyController.py
+│   └── wsController.py     # WebSocket 事件推送（固定主题 + 显式运行订阅）
 │
 ├── service/                # 业务逻辑层
 │   ├── messageBus.py           # 发布/订阅事件总线
-│   ├── llmService.py           # LLM 服务管理（LiteLLM 封装）
 │   ├── ormService.py           # ORM 初始化与数据库管理
 │   ├── persistenceService.py   # 持久化状态恢复
 │   ├── schedulerService.py     # 调度器（驱动房间轮次推进）
-│   ├── roomService.py          # 聊天室管理（ChatRoom / 消息路由）
-│   ├── teamService.py          # 团队配置管理
-│   ├── deptService.py          # 部门树管理
-│   ├── presetService.py        # 预设配置导入
-│   ├── roleTemplateService.py  # 角色模板管理
-│   ├── configService.py        # 系统配置管理
-│   ├── agentActivityService.py # Agent 活动记录
+│   ├── taskService.py          # 协作任务状态机与事件
+│   ├── taskEffectService.py    # 任务效果身份、认领与 UNKNOWN 阻断
+│   ├── taskRunService.py       # 运行认领（租约 + 记录）、结算与待核查闸门
+│   ├── piRuntimeService.py     # Node Runtime 进程生命周期
+│   ├── piSessionService.py     # 会话申请与 DB 镜像记录
+│   ├── piToolBridgeService.py  # 工具回调：所有权校验、幂等回执、执行
+│   ├── piRunEventService.py    # 运行事件采集（拉取、落库、终态后 ack）
+│   ├── piRunEventQueryService.py # 事件白名单投影与分页查询
+│   ├── containerExecService.py # 受控 Docker 容器的命令/文件执行
+│   ├── memoryService.py / skillService.py / exportService.py / updateService.py
+│   ├── serviceUtil.py / deptService.py / presetService.py / roleTemplateService.py
 │   │
 │   ├── agentService/           # Agent 核心模块
 │   │   ├── core.py                 # Agent 生命周期管理
 │   │   ├── agent.py                # Agent 运行时实例
 │   │   ├── agentTurnRunner.py      # Turn 内部逻辑（推理 + 工具调用编排）
-│   │   ├── jobConsumer.py     # 任务消费者
+│   │   ├── jobConsumer.py     # 任务消费者（含待核查闸门）
 │   │   ├── agentHistoryStore.py    # 对话历史管理
 │   │   ├── compact.py              # Token 预算 & 上下文压缩
 │   │   ├── promptBuilder.py        # Prompt 构建
 │   │   ├── toolRegistry.py         # 工具注册与执行
-│   │   └── driver/                 # LLM 驱动层（策略模式）
+│   │   └── driver/                 # 驱动层（已收敛为 Pi）
 │   │       ├── base.py                 # 驱动接口协议（AgentDriverHost）
-│   │       ├── factory.py              # 驱动工厂
-│   │       ├── nativeDriver.py         # 原生 OpenAI API 驱动
-│   │       ├── tspDriver.py            # TSP 协议驱动
-│   │       ├── claudeSdkDriver.py      # Claude Agent SDK 驱动
-│   │       └── piDriver.py             # Pi Runtime 驱动（循环在 Node 侧）
+│   │       ├── factory.py              # 驱动工厂（只产出 Pi）
+│   │       ├── piDriver.py             # Pi Runtime 驱动（循环在 Node 侧）
+│   │       └── piRuntimeClient.py      # Runtime HTTP 客户端
 │   │
-│   └── funcToolService/        # 工具注册与执行服务
+│   ├── funcToolService/        # 工具注册与执行服务
+│   ├── roomService/            # 房间与工具调用上下文
+│   ├── containerService/       # 容器沙箱管理
+│   ├── llmService/             # LLM 服务管理（LiteLLM 封装）
+│   └── thirdPartyService/      # 第三方检索服务
 │
 ├── model/
 │   ├── dbModel/                # Peewee ORM 模型
@@ -104,8 +118,13 @@ src/
 │   │   ├── gtRoleTemplate.py       # 角色模板表
 │   │   ├── gtRoomMessage.py        # 消息表
 │   │   ├── gtAgentHistory.py       # Agent 对话历史表
-│   │   ├── gtScheculeTask.py          # Agent 任务表
+│   │   ├── gtScheduleJob.py        # 调度任务队列（schedule_jobs）
+│   │   ├── gtAgentTask.py / gtAgentTaskEvent.py  # 协作任务与事件时间线
 │   │   ├── gtAgentActivity.py      # Agent 活动记录表
+│   │   ├── gtAgentMemory.py / gtAgentContainer.py
+│   │   ├── gtPiSession.py          # 会话映射镜像
+│   │   ├── gtTaskRun.py / gtTaskAttempt.py / gtAgentRunLease.py
+│   │   ├── gtToolInvocation.py / gtTaskEffect.py / gtRunEvent.py
 │   │   ├── gtSystemConfig.py       # 系统配置表
 │   │   └── historyUsage.py         # Token 用量记录
 │   │
@@ -248,20 +267,34 @@ AppConfig
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | GET/POST | `/config/frontend.json` | 前端配置 |
+| GET/POST | `/config/*.json` | 设置页：语言、LLM 测试、Skills/Tools 清单、第三方检索配置 |
+| GET | `/system/status.json`、`/system/check_update.json` | 系统状态与更新检查 |
+| POST | `/system/schedule/resume.json`、`/system/database/backup.json` | 恢复调度、数据库备份 |
+| GET/POST | `/config/quick_init.json` | 快速初始化引导 |
 | GET | `/role_templates/list.json` | 角色模板列表 |
 | POST | `/role_templates/create.json` | 创建角色模板 |
 | GET/PUT/DELETE | `/role_templates/{name}.json` | 角色模板详情/修改/删除 |
 | GET | `/agents/list.json` | Agent 列表 |
 | GET | `/agents/{id}.json` | Agent 详情 |
-| POST | `/agents/{id}/resume.json` | 恢复 Agent |
+| POST | `/agents/{id}/resume.json`、`/stop.json`、`/compact.json`、`/supervise.json` | 恢复、停止、压缩、监督指令 |
+| GET | `/agents/{id}/tasks.json`、`/teams/{id}/tasks.json` | 协作任务列表 |
 | GET | `/teams/{id}/agents/{name}.json` | 团队 Agent 详情 |
+| GET | `/rooms/list.json`、`/rooms/last_messages.json` | 房间列表与最近消息 |
 | GET/POST | `/rooms/{id}/messages/list.json` | 房间消息列表/发送 |
 | WS | `/ws/events.json` | WebSocket 实时事件推送 |
 | GET | `/teams/list.json` | 团队列表 |
 | POST | `/teams/create.json` | 创建团队 |
 | GET/PUT/DELETE | `/teams/{id}.json` | 团队详情/修改/删除 |
-| GET | `/teams/{id}/rooms/list.json` | 团队房间列表 |
+| GET/POST | `/teams/{id}/rooms/*.json` | 团队房间的增删改查与成员配置 |
 | GET/PUT | `/teams/{id}/dept_tree.json` | 部门树查询/更新 |
+| GET | `/tasks/{id}.json` | 协作任务详情（含依赖摘要与时间线首屏） |
+| GET | `/tasks/{id}/events.json` | 任务事件时间线（游标分页） |
+| GET | `/tasks/{id}/effects.json` | 任务效果账本（跨 Run 状态流转身份） |
+| POST | `/task_effects/{id}/resolution.json` | 对 UNKNOWN 效果写出人工核查结论 |
+| POST | `/schedule_jobs/{id}/reconciliation.json` | 人工解除 Run/job 待核查（两种语义） |
+| GET | `/runs/list.json` | 运行列表（按 id 倒序，有界分页，支持 team/agent/job 过滤） |
+| GET | `/runs/{run_id}.json` | 运行详情（白名单字段） |
+| GET | `/runs/{run_id}/events.json` | 运行事件分页（白名单投影，完整性恒 `unknown`） |
 | GET | `/activities.json` | 全局活动记录 |
 | GET | `/agents/{id}/activities.json?exclude=TYPE` | Agent 活动记录，支持重复 `exclude` 参数排除指定类型（如 `?exclude=AGENT_STATE`） |
 | POST | `/internal/v1/tools/schema` | **内部**：给 Pi Runtime 下发本次运行的工具清单 |
@@ -284,6 +317,8 @@ AppConfig
 | 设置 | `SettingsPage.vue` | 系统设置 |
 | 团队创建 | `TeamCreatePage.vue` | 创建/配置团队 |
 | 团队详情 | `TeamDetailPage.vue` | 团队详情与管理 |
+| 运行诊断列表 | `RunDiagnosticsPage.vue` | 最近运行、待核查筛选、分页 |
+| 运行诊断详情 | `RunDetailPage.vue` | 运行终态、脱敏事件时间线、待核查核查表单 |
 
 ### 关键模块
 
@@ -305,14 +340,23 @@ AppConfig
 | `GtDept` | gt_dept | 部门树节点 |
 | `GtRoleTemplate` | gt_role_template | 角色模板 |
 | `GtRoomMessage` | gt_room_message | 聊天消息记录 |
-| `GtAgentHistory` | gt_agent_history | Agent 对话历史（LLM 上下文） |
+| `GtAgentHistory` | gt_agent_history | 宿主侧 turn 记录（Pi 模式下完整对话在 JSONL，不在这里） |
 | `GtScheduleJob` | schedule_jobs | 调度任务队列 |
 | `GtAgentTask` | agent_tasks | 协作任务队列 |
 | `GtAgentActivity` | gt_agent_activity | Agent 活动记录（推理/工具调用） |
 | `GtSystemConfig` | gt_system_config | 系统配置 KV 存储 |
 | `HistoryUsage` | history_usage | Token 用量记录 |
+| `GtPiSession` | pi_sessions | 会话映射镜像（Node 主导，DB 跟随） |
+| `GtTaskRun` | task_runs | 每次运行的记录与终态、人工核查审计 |
+| `GtTaskAttempt` | task_attempts | 业务尝试层（暂无写入方） |
+| `GtAgentRunLease` | agent_run_leases | Agent 级租约（认领/续期/fencing epoch） |
+| `GtToolInvocation` | tool_invocations | 工具调用回执（同一 Run 内幂等） |
+| `GtTaskEffect` | task_effects | 任务状态流转的跨 Run 业务身份与核查结论 |
+| `GtRunEvent` | run_events | 运行事件流（按 run_id + seq 唯一） |
 
-所有模型基于 Peewee ORM，数据库为 SQLite（`data/data.db`）。
+所有模型基于 Peewee ORM，数据库为 SQLite（`STORAGE_ROOT/data/data.db`，开发模式即
+`dev_storage_root/data/data.db`）。表结构以 `assets/migrate/` 的迁移为准，当前最新为
+`0026_task_effect_identity.sql`。
 
 ---
 
@@ -326,7 +370,12 @@ AppConfig
 | `RoomState` | 房间状态（INIT / SCHEDULING / IDLE） |
 | `AgentStatus` | Agent 状态（ACTIVE / IDLE / FAILED） |
 | `EmployStatus` | 在职状态（ON_BOARD / OFF_BOARD） |
-| `MessageBusTopic` | 事件总线主题 |
+| `MessageBusTopic` | 事件总线主题（含 `RUN_EVENTS_COMMITTED` / `RUN_STATE_CHANGED` 运行唤醒） |
+| `TaskStatus` | 协作任务状态（TODO / PENDING / IN_PROGRESS / ON_HOLD / REVIEWING / DONE / CANCELLED） |
+| `ScheduleJobType` / `ScheduleJobStatus` | 调度 job 类型与状态（PENDING / RUNNING / COMPLETED / FAILED / CANCELLED） |
+| `TaskRunStatus` | 运行账本状态（QUEUED / CLAIMED / RUNNING / SETTLING / SUCCEEDED / FAILED / CANCELLED / NEEDS_RECONCILIATION） |
+| `EffectStatus` | 副作用状态（PENDING / SUCCEEDED / FAILED / UNKNOWN）；UNKNOWN 阻断自动重试 |
+| `ReconciliationResolution` | 待核查解除语义（`NO_EFFECT_RETRY` / `EFFECT_CONFIRMED_DONE`） |
 | `AgentActivityType` | 活动类型（LLM_INFER / TOOL_CALL / COMPACT / AGENT_STATE） |
 | `AgentHistoryTag` | 历史记录标签（ROOM_TURN_BEGIN / COMPACT_SUMMARY 等） |
 | `TurnStepResult` | Turn 步骤执行结果 |
@@ -347,7 +396,7 @@ schedulerService（监听 ROOM_STATUS_CHANGED）
     ▼
 jobConsumer → AgentTurnRunner.run()
     │  1. 构建 Prompt
-    │  2. 调用 LLM Driver（nativeDriver / tspDriver / claudeSdkDriver / piDriver）
+    │  2. 交 Pi Runtime 执行（唯一驱动；模型对话与工具循环在 Node 侧）
     │  3. 解析工具调用 → funcToolService 执行
     │  4. 追加历史 → 继续 host loop
     │  5. 发送回复到房间

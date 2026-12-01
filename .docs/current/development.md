@@ -113,10 +113,15 @@ python3 tauri/scripts/build_desktop.py [--arch arm64|x86_64] [--action ...]
   数据库 `pi_sessions` 另存一份映射（当前是跟随记录，权威化设计见 2026-11-20-ledger-followups）。
 - 运行事件在 Node 侧还有一份本地缓冲：`STORAGE_ROOT/data/pi-sessions/run-events/<run_id>.jsonl`，
   用于运行时崩溃后回放尚未被 Python 拉走的事件；Python 确认落库后才清理，超过 7 天的残留由启动时清理。
-- 运行账本表（迁移 0023/0024）：`pi_sessions`、`agent_run_leases`、`task_runs`、`task_attempts`、
-  `tool_invocations`、`task_effects`、`run_events`。其中 `task_effects` 目前没有写入方。
+- 运行账本表（迁移 0023/0024，0025 补效果状态索引，0026 补效果业务身份列）：`pi_sessions`、
+  `agent_run_leases`、`task_runs`、`task_attempts`、`tool_invocations`、`task_effects`、`run_events`。
+  其中 `task_effects` 由 `update_task` 的真实状态流转写入；`task_attempts` 仍无业务写入方。
 - 本版本只有 `pi` 一个驱动；存量 Agent 由迁移 `0022` 归一。传历史驱动名（native / tsp / claude_sdk）
   会在创建驱动时直接报错。
+- 运行诊断：`/runs/list.json`、`/runs/<run_id>.json`、`/runs/<run_id>/events.json` 是只读白名单接口
+  （页大小默认 50、上限 200，完整性恒为 `unknown`）；Web 端在「运行诊断」（`#/diagnostics/runs`）页面。
+- 租约与结算：认领时由 `agent_run_leases` 分配 `lease_epoch`，运行期间每 `LEASE_TTL_SECONDS/3` 续期；
+  工具执行前读库确认所有权，终态写入带代次条件。账本不可读时认领与待核查闸门都拒绝执行。
 - 容器执行：Pi 的命令/文件工具由 `containerExecService` 代理到受控 Docker 容器。
   需在 `setting.json` 开 `agent_container.enabled`，默认 `network=none`、1 核 / 2G / 256 进程、
   uid 1000；镜像缺该 uid 时改 `agent_container.user` 或留空。
@@ -139,7 +144,7 @@ cd pi-runtime && npm run build && node scripts/smoke.mjs
 ./scripts/run_tests.sh tests/api          # API 测试需显式指定（启动真实后端 + Mock LLM）
 ```
 
-- 默认范围不含 `tests/api`。实测全量默认套件串行约 7 分钟（2301 passed / 1 xfailed）；装了 `pytest-xdist` 后并行明显更快。
+- 默认范围不含 `tests/api`。实测全量默认套件串行约 13 分钟（2471 passed / 1 xfailed，`fd66af4b` 基线）；装了 `pytest-xdist` 后并行明显更快。
 - `pytest-xdist` / `pytest-timeout` **不在** `requirements.txt` 里，CI 装完依赖后额外安装。本地缺失时 `run_tests.sh` 会自动退化为串行并给出提示，不会直接报错退出。
 - API 测试会绑定 `127.0.0.1` 端口启动 mock 服务，沙盒环境通常需要先提权。
 - 类型检查：`./scripts/run_mypy.sh`；版本号一致性：`python3 scripts/verify_versions.py`。

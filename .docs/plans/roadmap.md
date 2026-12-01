@@ -395,7 +395,7 @@
 
 ### V29: Pi Runtime 接入与平台化（规划中）
 
-> 状态（按 e6a2d941 校正）：**Pi 执行与运行账本部分已实现**，Project/Repository、Worktree、结构化决策/知识与本地集成仍未实现。V29 是研发里程碑，不等于本路线图开头定义的产品 V1。
+> 状态（按 fd66af4b 校正）：**Pi 执行与运行账本已实现**，Project/Repository、Worktree、结构化决策/知识与本地集成仍未实现。V29 是研发里程碑，不等于本路线图开头定义的产品 V1。
 > 设计文档 [2026-11-16-pi-runtime-integration](../design/2026-11-16-pi-runtime-integration/step1_product.md)、
 > [执行契约](../design/2026-11-16-pi-runtime-integration/step4_contract.md)、
 > [SPIKE 结论](../note/decisions/pi-runtime-adoption.md)。
@@ -409,22 +409,24 @@
 > 已完成两项架构决策：**持久化 Session**（Pi `AgentSession` + JSONL，跨轮记忆与重启恢复
 > 均实测通过）与 **Pi-only 驱动收敛**（删除 native / claude_sdk / tsp，迁移 0022 归一存量）。
 > 容器执行已恢复为受控 Docker 工具（默认关闭，无网络 + 资源配额）。
-> 运行账本（迁移 0023/0024，0025 补任务效果查询索引）已部分落地并接线：`pi_sessions` 会话映射（Node 主导、DB 跟随）、
+> 运行账本（迁移 0023/0024，0025 补任务效果查询索引，0026 补效果业务身份）已接线：`pi_sessions` 会话映射（Node 主导、DB 跟随）、
 > `agent_run_leases` Agent 级租约、`task_runs` 运行记录、`tool_invocations` 工具回执、
 > `run_events` 事件落库（Node 侧另有本地缓冲，崩溃后可回放）。
 > 待核查闸门已实施：外部副作用不可确认时阻止自动重试，并提供人工解除通道。
 > Pi-only 调度已按方案 B 实施：全部成员为 `pi` 且运行时就绪时不再要求项目 LLM。
 >
-> 运行诊断链路已落地：安全分页查询（默认 50、上限 200）、`/runs/*` 只读接口、WS 显式订阅与断线补读、Vue 诊断页与待核查核查表单；完整性仍保守报告 `unknown`。`task_attempts` 仍无业务写入方。
+> 运行诊断链路已落地：安全分页查询（默认 50、上限 200）、`/runs/*` 只读接口、WS 显式订阅与断线补读、Vue 诊断页与待核查核查表单；完整性仍保守报告 `unknown`。
 > 可靠性已收口：租约支持续期与工具执行前实时校验，结算按代次条件写入，认领/闸门在账本不可读时失败闭合；仍缺目标环境的故障注入演练。
+> 任务效果已接线：`update_task` 真实流转按状态版本认领效果，UNKNOWN 阻断该任务自动变更，并提供 Web 核查入口。
 >
-> 仍不具备：`task_attempts` 业务接线、
-> 会话映射的数据库权威化、加急（steer）注入、LLM 对话写回项目 history，
+> 仍不具备：`task_attempts` 业务接线、会话映射的数据库权威化、加急（steer）注入、
+> LLM 对话写回项目 history、房间投递与 DONE 通知的跨 Run 身份，
 > 以及 Worktree / Project / 决策 / 知识 / 本地集成等平台能力。
 >
 > 三项后续设计见
 > [2026-11-20-ledger-followups](../design/2026-11-20-ledger-followups/)：
-> 运行事件诊断、任务副作用身份、会话账本权威化。事件查询基础已实现，其余目标及具体契约以专项状态为准，不再整体标成未开工。
+> 运行事件诊断（已实现）、任务副作用身份（一期已实现）、会话账本权威化（未实施）。
+> 各专项内的具体契约以其自身状态为准。
 
 把「多 Agent 聊天室 + 协作任务」升级为以项目为中心的多 Agent 开发平台：
 

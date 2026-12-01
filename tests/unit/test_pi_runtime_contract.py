@@ -91,7 +91,7 @@ def test_run_id_is_stable_per_job_and_attempt() -> None:
     assert driver._build_run_id(job) == "job-11-a1"
     # 换 attempt 才算新运行，租约代次同步推进。
     assert driver._build_run_id(_make_job(attempt=2)) == "job-11-a2"
-    assert driver._lease_epoch(_make_job(attempt=2)) == 2
+    assert driver._attempt(_make_job(attempt=2)) == 2
 
 
 def test_attempt_falls_back_to_one_on_invalid_value() -> None:
@@ -99,8 +99,8 @@ def test_attempt_falls_back_to_one_on_invalid_value() -> None:
     from model.dbModel.gtScheduleJob import GtScheduleJob
 
     driver = _make_driver([])
-    assert driver._lease_epoch(_make_job(attempt=0)) == 1
-    assert driver._lease_epoch(GtScheduleJob(id=12, agent_id=7, task_data={"pi_attempt": "abc"})) == 1
+    assert driver._attempt(_make_job(attempt=0)) == 1
+    assert driver._attempt(GtScheduleJob(id=12, agent_id=7, task_data={"pi_attempt": "abc"})) == 1
 
 
 def test_turn_prompt_uses_last_user_message() -> None:

@@ -56,7 +56,7 @@
 | V26 | Service 生命周期注解化 | 完成 |
 | V27 | Agent 任务系统 v2 | 进行中（P0 已交付，P1 收尾） |
 | V28 | Tauri 桌面外壳 | 完成 |
-| V29 | Pi Runtime 接入与平台化 | 进行中（单 Agent 接入已落地，平台化未开工） |
+| V29 | Pi Runtime 接入与平台化 | 进行中（Pi 执行、运行账本、诊断与任务效果已落地；Project/Worktree/集成等平台化未开工） |
 
 > 本表与 [roadmap.md](../plans/roadmap.md) 出现不一致时，以 roadmap 为准。
 >

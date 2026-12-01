@@ -180,7 +180,7 @@ OpenAI function schema，Node 里不再出现任何业务工具名；结束类�
 | `Pi-only` 部署 | **已实施方案 B**：全部成员为 `pi` 且运行时就绪时放行调度（`schedulerService.pi_only_scheduling_ready`）。混合驱动团队仍需项目 LLM | 已完成 |
 | 模型不调工具 | 无纠正机制（宿主有 `hint_prompt` 重试），落到 NEEDS_RECONCILIATION 并由消费层闸门挡住重试 | 待议 |
 | 对话写入 history | 仅 `send_chat_msg` 的发言落房间消息，LLM 对话不入 `agent_history` | 待议 |
-| 会话 / 租约 / 工具回执 / 事件落库 | **已落地**（迁移 0023/0024）：`pi_sessions`、`agent_run_leases`、`task_runs`、`tool_invocations`、`run_events`。仍留在内存的只有工具调用的运行上下文（run → Agent/房间/租约），重启后未结算调用按待核查处理 | 已完成（仅运行上下文待迁） |
+| 会话 / 租约 / 工具回执 / 事件落库 | **已落地**（迁移 0023–0026）：`pi_sessions`、`agent_run_leases`、`task_runs`、`tool_invocations`、`run_events`。仍留在内存的只有工具调用的运行上下文（run → Agent/房间/租约），重启后未结算调用按待核查处理 | 已完成（仅运行上下文待迁） |
 | 容器执行 | **已恢复**：受控 Docker 容器工具（`container_bash` 等），默认关闭、无网络、有资源配额 | 已完成 |
 | 事件推前端 | 事件已落库并可从磁盘缓冲回放，但**尚未推 WebSocket**；设计见 design/2026-11-20-ledger-followups | 待实施 |
 

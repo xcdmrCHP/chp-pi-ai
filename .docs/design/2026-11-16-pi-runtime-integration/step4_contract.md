@@ -21,9 +21,12 @@
 
 - `attempt` 取自 `schedule_jobs.task_data.pi_attempt`，缺省 1，非法值回退 1 并告警。
 - 同一 `(job, attempt)` 重放**必须**命中运行时 `duplicate` 分支；换 attempt 才是一次新运行。
-- `lease_epoch` 与 `attempt` 同源：新一代次 <=> 新运行，避免"代次没变却重跑"。
+- `attempt` 与 `lease_epoch` **不是同一个数**：`attempt` 是 job 的代次（决定 `run_id`），
+  `lease_epoch` 由 `agent_run_leases` 在认领时按 Agent 递增（写入凭证）。早期版本把 `pi_attempt`
+  同时当租约代次传给工具桥，导致"工具按一个数字校验、租约按另一个数字接管"；现在代次只有一个来源。
+  账本不可用时不再回退到 `attempt` —— 认领失败即拒绝本轮。
 
-已落地：`piDriver._build_run_id` / `_attempt` / `_lease_epoch`，有单测锁定稳定性。
+已落地：`piDriver._build_run_id` / `_attempt`，`taskRunService.claim` 返回 `lease_epoch`，有单测锁定稳定性。
 
 ## 2. Run 状态机
 
@@ -72,14 +75,22 @@ COMPLETED。这是本设计里最容易被写错的一处：`run_task_turn` 正�
 2. token 不匹配 → HTTP 401；
 3. 缺 `run_id`/`tool_call_id`/`tool_name` → HTTP 400；
 4. `run_id` 未登记 → `rejected`（无法确定属于哪个 Agent/房间）；
-5. `lease_epoch` 不符 → `rejected`；
-6. 命中 `(run_id, tool_call_id)` → `duplicate`，**不重复执行业务**；
-7. 执行工具 → `ok` / `error`。
+5. 请求里的 `lease_epoch` 与进程内登记值不符 → `rejected`；
+6. **读库确认仍持有租约**（`agent_id` + `run_id` + `lease_epoch` 一致且未过期）→ 不满足则 `rejected`；
+7. 命中 `(run_id, tool_call_id)` → `duplicate`，**不重复执行业务**；
+8. 执行工具 → `ok` / `error`。
 
 顺序的理由：租约在幂等之前，否则旧代次可以靠"缓存里有结果"绕过接管检查；
-未知 run 必须最先拒绝，否则外部请求能凭空触发业务动作。
+未知 run 必须最先拒绝，否则外部请求能凭空触发业务动作。第 5 步只证明"消息里的数字与本进程
+记住的一致"，不能证明租约没被接管，所以第 6 步必须真的读库；读库异常时有副作用的工具
+（`_FAIL_CLOSED_TOOLS`）拒绝、只读工具放行。
 
-已落地：`piToolBridgeService.execute_tool`，有单测覆盖第 4/5/6 条。
+已落地：`piToolBridgeService.execute_tool` 与 `gtAgentRunLeaseManager.owns`，有单测与集成测试
+覆盖第 4–7 条。
+
+**结算契约**：`task_runs.finish` 可带 `lease_epoch` 条件写入。被接管后的旧执行者迟到结算
+不会覆盖新一轮记录，日志记「代次或状态已变化，跳过覆盖」。运行期间按 `LEASE_TTL_SECONDS/3`
+续期；续期失败只告警并停止续期，不主动杀运行（失去所有权后由上面的工具校验兜底）。
 
 ## 4. 能力位
 
@@ -136,13 +147,14 @@ Pi 显式覆写为 `False`。取值理由：加急消息目前只写进 host 侧
 
 | 项 | 现状 | 归属 |
 |----|------|------|
-| Session 持久化 | **已落地**：Pi `AgentSession` + JSONL，映射落盘 `sessions.index.json`，重启可恢复 | — |
-| 租约/幂等落库 | 进程内内存表，重启后无法判断已执行副作用 | 同上 |
+| Session 持久化 | **已落地**：Pi `AgentSession` + JSONL，映射落盘 `sessions.index.json`，DB 镜像记录，重启可恢复 | DB 权威化未做 |
+| 租约/幂等落库 | **已落地**：`agent_run_leases`（认领/续期/实时所有权）与 `tool_invocations`；仍留在内存的只有工具调用的运行上下文 | 进程内上下文待迁 |
 | 真实模型验收 | **已通过**（见 §9） | — |
-| 并发认领 | 未接入真实 `JobConsumer` 并发场景 | PR-007 |
-| 事件落库与断线补齐 | 事件仍只在运行时内存，Web 未订阅（已新增会话级事件适配） | PR-004 剩余部分 |
+| 并发认领 | 租约级互斥已实现并有集成测试（`BUSY` / `ledger_error` 分支）；多进程真实并发压测未做 | 目标环境演练 |
+| 事件落库与断线补齐 | **已落地**：`run_events` + Node 缓冲 + 终态后 ack；HTTP 分页、WS 显式订阅与诊断页已接 | 采集完整性摘要未持久化 |
+| 任务效果与 UNKNOWN 阻断 | **已落地**：`task_effects` 随 `update_task` 状态流转认领，UNKNOWN 阻断该任务自动变更 | 房间投递/DONE 通知未接 |
 | 加急注入（steer） | 能力位为 `False`，消息按普通消息降级 | PR-004 |
-| 文件写入/命令执行 | 未向 Pi 开放，仅业务工具 | 待 Worktree 与权限校验 |
+| 文件写入/命令执行 | **已落地为受控容器工具**（默认关闭，见 §10.3）；宿主直连执行仍未开放 | Worktree 与权限校验 |
 
 ## 9. 真实模型验收记录（2026-11-17）
 

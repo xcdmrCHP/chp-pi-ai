@@ -202,6 +202,51 @@ await gtScheduleJobManager.update_job_status(claimed_job.id, COMPLETED)
 - **`_current_job`**：由 `AgentTurnRunner` 在 `run_task_turn` 执行期间持有，turn 结束（无论成败）清空为 `None`。`JobConsumer` 自身不再持有当前 job 引用（原 `current_db_task` 已随 `3713f05a` 移除）。
 - **`resumed` 参数**：已随 `3713f05a` 移除；FAILED job 的重跑由 `consume()` 里 `FAILED → RUNNING` 的 CAS 直接覆盖。
 
+### 4.4 待核查闸门与账本失败闭合
+
+闸门在 `consume()` 内、**任务被置为 IN_PROGRESS 之前**执行，覆盖 `TODO_TASK` 与房间轮次两条路径：
+
+```python
+if await taskRunService.needs_reconciliation(claimed_job.id):
+    raise TogoException("上一轮运行的外部副作用待核查，已阻止自动重跑…",
+                        ERROR_PI_RUN_NEEDS_RECONCILIATION)
+```
+
+两个必须保持的性质（改代码时容易破坏）：
+
+1. **闸门早于置位**。放在驱动或置位之后时，`TODO_TASK` 无需处理、房间无新消息这类提前返回会绕过它，
+   job 还照样被标成 COMPLETED —— 一次空转把未知副作用静默变成成功。
+2. **账本不可读时失败闭合**。`needs_reconciliation()` 与 `taskRunService.claim()` 在数据库异常时
+   **不再放行**：前者抛错、后者返回 `ledger_error` 并由驱动拒绝本轮，job 记 FAILED 等人工处理。
+   没有运行记录就没有代次与回执依据，继续执行等于在故障期间放弃 fencing。
+
+占用判定看 `task_runs` 里该 job 最新一条记录：状态 `NEEDS_RECONCILIATION` 且 `reconciled_at` 为空才阻断。
+解除入口是 `POST /schedule_jobs/<id>/reconciliation.json`，两种语义见
+[账本接线取舍](../../note/decisions/ledger-wiring.md)。
+
+### 4.5 任务效果身份与 UNKNOWN 阻断
+
+任务状态流转（`update_task` 的真实非自环流转、系统认领、依赖自动推进）除写状态与事件外，
+还要在**同一事务**内认领一条 `task_effects`：
+
+```
+effect_key = v1:{task_id}:{status_version}:{from_status}->{to_status}
+status_version = 最近一条 to_status 非空的 agent_task_events.id
+```
+
+- **先判重放，再判自环评论**。一次成功的流转被重放时，目标状态恰好等于当前状态；若先按
+  "同状态 ⇒ 评论"处理，重放会凭空多出一条评论事件。带版本的请求先比对版本，命中同一业务身份
+  的成功效果则返回重复回执。
+- **版本过期返回冲突**（`task_status_version_conflict`），零写入，不降级成评论。
+- **Pi 调用必须带 `expected_status_version`**，缺失返回 `task_status_version_required` 并附当前版本；
+  非 Pi 旧调用可不带，但不承诺跨 Run 去重。
+- **UNKNOWN 阻断该任务的自动状态变更**（含系统认领与依赖推进），其它任务不受影响；效果账本读失败
+  同样阻断（`task_effect_ledger_unavailable`）。
+- 人工核查：`GET /tasks/<id>/effects.json` 读取、`POST /task_effects/<id>/resolution.json` 写结论
+  （确认已生效只登记不重发；确认未生效才允许按新键重试）。任务详情弹窗内的 `TaskEffectPanel` 是它的页面入口。
+
+设计取舍与二期范围见 [任务副作用去重](../../design/2026-11-20-ledger-followups/task-effects-identity_design.md)。
+
 ## 5. FAILED job 的处理
 
 ### 5.1 FAILED 会被自动重跑（不再阻塞）
@@ -230,6 +275,17 @@ async def get_first_unfinished_job(agent_id):
 
 也就是说 **FAILED job 是「可重跑」的，不会永久阻塞队列**。Agent 是否继续消费，取决于 `AgentStatus` 和
 `has_consumable_job()`，而不是「队头是否 FAILED」。
+
+三种触发路径容易读成互相矛盾，实际是三层不同条件：
+
+| 路径 | 条件 | 结果 |
+|------|------|------|
+| 同一消费循环内 | 队头 FAILED 且闸门放行 | 直接 CAS 成 RUNNING 重跑 |
+| 循环收尾自动续起 | `has_consumable_job()` 只认**队头 PENDING** | 队头是 FAILED 时不自动续起 |
+| 进程重启后 | 无自动重启消费协程；房间有新活动时由 `schedulerService` 拉起 | 需用户触发 `POST /agents/<id>/resume.json` |
+
+无论哪条路径，**待核查闸门都先于任务置位执行**（见 §4.4）：上一轮挂着未解除的 `NEEDS_RECONCILIATION`
+时本轮不执行，job 记 FAILED 等人工处理。
 
 ### 5.2 新 job 到达时的行为
 

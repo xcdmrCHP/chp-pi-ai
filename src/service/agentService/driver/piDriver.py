@@ -184,7 +184,8 @@ class PiAgentDriver(AgentDriver):
             return
 
         run_id = self._build_run_id(job)
-        attempt = self._lease_epoch(job)
+        # job 代次用于 job_attempt_no；租约代次由 claim() 返回，两者不能混用。
+        attempt = self._attempt(job)
         task_data = job.task_data or {}
         room_id = task_data.get("room_id")
 
@@ -522,7 +523,3 @@ class PiAgentDriver(AgentDriver):
         except (TypeError, ValueError):
             logger.warning("[PI] pi_attempt 非法，回退为 1: job_id=%s, value=%r", job.id, raw)
             return 1
-
-    def _lease_epoch(self, job: GtScheduleJob) -> int:
-        """租约代次与 attempt 同源，保证"新一代次"与"新运行"一一对应。"""
-        return self._attempt(job)

@@ -6,7 +6,7 @@
 
 ## 背景
 
-Pi 运行账本（迁移 0023/0024）从"只有表"到"真正接线"的过程中，有四个地方**看起来是细节、
+Pi 运行账本（迁移 0023/0024，后续 0025/0026 补齐任务效果索引与业务身份）从"只有表"到"真正接线"的过程中，有六个地方**看起来是细节、
 实际决定了安全语义**。这份记录只解释为什么这样定，不复述表结构。
 
 ## 决策与原因
@@ -68,7 +68,8 @@ COMPLETED：一次"什么都没做"的空转把未知的副作用静默变成成
 - `src/service/piRunEventService.py`（`finalize` / `confirm`）
 - `src/service/piToolBridgeService.py`（失败闭合工具集合）
 - `src/service/taskRunService.py`（解除语义、代次推进）
-- 迁移 `assets/migrate/0023_pi_run_ledger.sql`、`0024_reconciliation_resolution.sql`
+- 迁移 `assets/migrate/0023_pi_run_ledger.sql`、`0024_reconciliation_resolution.sql`、
+  `0025_task_effect_status_index.sql`、`0026_task_effect_identity.sql`
 
 ## 未验证的边界
 

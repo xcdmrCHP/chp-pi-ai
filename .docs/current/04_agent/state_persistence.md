@@ -38,6 +38,8 @@ Team 这一层是总控编排，不直接使用 `restore_team_runtime_state` 这
 | Pi 运行 | 每次运行的记录与终态 | `task_runs` |
 | Pi 运行 | 工具调用回执（幂等与副作用状态） | `tool_invocations` |
 | Pi 运行 | 运行事件流 | `run_events`（Node 侧另有本地缓冲） |
+| Pi 运行 | 任务状态流转的业务身份与人工核查结论 | `task_effects`（跨 Run 生效） |
+| Pi 运行 | 待核查解除审计（Run/job 级） | `task_runs.reconciliation_*` |
 
 说明：
 

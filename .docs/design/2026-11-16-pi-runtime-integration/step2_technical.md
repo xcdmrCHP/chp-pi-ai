@@ -6,7 +6,9 @@
 >
 > 已落地部分的事实以 [step4_contract.md](./step4_contract.md) 与 `.docs/current/` 为准。
 > 产品目标与验收见 [step1_product.md](./step1_product.md)，任务拆解见 [step3_tasks.md](./step3_tasks.md)。
-> §11 的 P0.5 运行账本已部分落地，具体实现以当前代码与 0023–0025 迁移为准。其余约束是后续计划，尚未形成已交付的契约。
+> §11 的 P0.5 运行账本已落地：会话镜像、Run、租约（含续期与实时所有权）、工具回执、事件、
+> 任务效果与两套人工核查均已接线。具体实现以当前代码与 0023–0026 迁移为准；房间投递、
+> DONE 通知的跨 Run 身份与 Session DB 权威化仍是后续计划。
 
 ## 0. 落地状态速查
 
@@ -15,14 +17,14 @@
 | §1 | 所有权划分 | 已按此实现（Python 管业务，Node 管对话与工具循环） |
 | §2 | 进程与目录结构 | 部分：`pi-runtime/` 与 `piDriver.py` 已存在；`resources/` 尚未创建 |
 | §3 | 内部协议 | 部分：sessions / runs / events / abort / steer / tools.schema / tools.execute 已实现；`task_id`、`model_snapshot` 等字段未加 |
-| §4 | 早期平台化数据库蓝图 | 保留作设计参考。实际 DDL 以迁移为准，当前最新为 `0025_task_effect_status_index.sql` |
+| §4 | 早期平台化数据库蓝图 | 保留作设计参考。实际 DDL 以迁移为准，当前最新为 `0026_task_effect_identity.sql` |
 | §5 | 状态机 | 部分：Pi Run 状态已接入业务账本，完整业务 Attempt、Approval 和 Integration 尚未实现 |
 | §6 | Workspace 与 Git | **未实现** |
 | §7 | Model Pool 与资源装配 | **未实现**（模型只支持 models.json 的单 provider 引用） |
 | §8 | 与现有实现的冲突决策 | 已全部落地（见 §8.1~§8.3） |
 | §9 | 安全与可靠性 | 部分：已接入回环、内部 token、工具幂等及基础租约校验。预算、备份、WAL 压测未完成 |
 | §10 | 已知风险 | 有效，新增风险见 step4_contract.md §10/§11/§12 |
-| §11 | P0.5 运行账本与作用域会话 | 部分落地：会话镜像、Run、Agent 租约、工具回执、事件采集与本地缓冲、终态落库后 ack、人工待核查解除已接线。`task_attempts` / `task_effects` 尚无写入方，完整续租、fencing 与失败时拒绝执行（fail-closed）仍未完成 |
+| §11 | P0.5 运行账本与作用域会话 | 已落地：会话镜像、Run、Agent 租约（认领/续期/实时所有权）、工具回执、事件采集与本地缓冲、终态落库后 ack、任务效果与两套人工核查解除。`task_attempts` 仍无写入方；房间投递与 Session DB 权威化未做 |
 
 ## 1. 所有权划分（本设计的核心约束）
 
@@ -52,7 +54,7 @@ repository/
 ├── src/                       # Python 控制层（现有代码沿用）
 │   └── service/agentService/driver/piDriver.py    # 新增：Pi 执行适配层
 ├── frontend/                  # 现有 Vue 3 Web
-├── assets/migrate/            # 当前最新为 0025_task_effect_status_index.sql，后续从未占用编号开始
+├── assets/migrate/            # 当前最新为 0026_task_effect_identity.sql，后续从未占用编号开始
 ├── pi-runtime/                # 新增：Node TypeScript 服务
 │   ├── src/server.ts
 │   ├── src/sessions/sessionRegistry.ts
@@ -122,7 +124,7 @@ repository/
 | `integration_items` | `batch_id`, `repository_id`, `old_target_commit`, `new_target_commit`, `state`, `evidence_json` |
 
 以上字段属于早期平台化蓝图。现有 DDL 以实际迁移为准，当前最新为
-`assets/migrate/0025_task_effect_status_index.sql`。后续迁移必须从未占用的编号开始，
+`assets/migrate/0026_task_effect_identity.sql`。后续迁移必须从未占用的编号开始，
 先兼容旧数据再加强约束，**已发布版本的迁移内容不可修改**。P0.5 的落地状态见 §11。
 
 ## 5. 状态机
@@ -270,7 +272,7 @@ P0.5 细化：`task_runs` 是一次实际 Pi 调用的运行记录，`task_attem
 
 ### 11.2 数据结构与约束（已建表，部分业务接线）
 
-基础表结构由 `assets/migrate/0023_pi_run_ledger.sql` 建立，后续调整以 0024、0025 迁移为准。模型在
+基础表结构由 `assets/migrate/0023_pi_run_ledger.sql` 建立，后续调整以 0024–0026 迁移为准。模型在
 `src/model/dbModel/gt{PiSession,TaskAttempt,TaskRun,AgentRunLease,ToolInvocation,TaskEffect,RunEvent}.py`。
 以下进度表记录业务接线，后文未落地的字段与约束仍按设计目标解读。
 
@@ -283,9 +285,11 @@ P0.5 细化：`task_runs` 是一次实际 Pi 调用的运行记录，`task_attem
 | 5 | Node 侧事件本地持久化缓冲 + Python 确认（ack） | **已完成** |
 | 6 | 事件确认延后到运行终态落库之后 | **已完成** |
 | 7 | 待核查的人工解除通道（含迁移 0024） | **已完成** |
-| 8 | `task_attempts` 与 `task_effects` | **尚无业务写入方**。任务级副作用需先确定各业务操作的稳定身份，再逐类接入 |
+| 8 | `task_effects`（任务级副作用） | **已接线**：`update_task` 的真实状态流转按 `v1:{task}:{version}:{from}->{to}` 认领，UNKNOWN 阻断该任务自动变更。房间投递与 DONE 通知留给二期 |
+| 9 | `task_attempts` | **尚无业务写入方**；当前一个 job attempt 对应一个 Run，业务尝试层未独立落库 |
 
-已接线的业务表包括 `pi_sessions`、`agent_run_leases`、`task_runs`、`tool_invocations` 和 `run_events`。
+已接线的业务表包括 `pi_sessions`、`agent_run_leases`、`task_runs`、`tool_invocations`、`run_events`
+和 `task_effects`（仅 `update_task` 状态流转；`task_attempts` 仍未接线）。
 工具调用的**运行上下文**（run → agent/房间/租约）仍在进程内存，重启后未结算的调用只能靠
 `tool_invocations` 的状态判断，因此需要人工核查。
 
@@ -433,8 +437,8 @@ Session 可以换代，业务任务身份、已完成的外部副作用和审计
 
 ### 11.3 事务、租约与副作用恢复
 
-当前已有 Agent 租约认领与基础校验。以下完整续租、接管与 fencing 约束仍属计划，
-租约或账本出错时拒绝执行的 fail-closed 行为也未完整落地。
+租约认领、周期续期、工具执行前的实时所有权校验、按代次条件结算，以及账本不可读时的
+fail-closed（认领与待核查闸门均拒绝执行）均已落地。下列条目是这些机制的完整语义说明。
 
 1. Python 在短事务中条件认领 job、确认 Agent 无有效租约、分配新的 `lease_epoch`
    与 run/attempt 记录，提交后才向 Node 启动 run。`agent_run_leases` 是跨进程互斥，

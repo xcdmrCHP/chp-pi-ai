@@ -12,7 +12,7 @@
 | `POST /internal/v1/sessions` 由 Node 按 scope 建/取会话；`/internal/v1/runs` 进入运行处理。 | `pi-runtime/src/server.ts:174`、`:194` | v2 拆分“DB 选 ref/Node 建文件”与“运行时只打开”。 |
 | Runtime 当前有 `session_file` 时打开，否则自动 `SessionManager.create()`。 | `pi-runtime/src/runs/runExecutor.ts:141`、`:142`、`:143` | 权威模式必须改为 open-only，缺失时报错，不能悄悄换新会话。 |
 | Python 先请求 Runtime 的完整会话记录，再调用 manager 写 `pi_sessions`；写库异常只告警。 | `src/service/piSessionService.py:61`、`:78`、`:97`、`:108`、`:124` | 现顺序是运行时先选、DB 跟随；切换后 DB 故障必须失败闭合。 |
-| `pi_sessions` 已有 ref、scope/generation、同 scope ACTIVE 的约束，`session_file` 和 `config_version` 均已存在。当前最新迁移 0025 增加的是任务效果状态索引。 | [0023 会话表](../../../assets/migrate/0023_pi_run_ledger.sql)、[会话模型](../../../src/model/dbModel/gtPiSession.py)、[0025 状态索引](../../../assets/migrate/0025_task_effect_status_index.sql) | 权威化扩展当前表，保留历史映射。 |
+| `pi_sessions` 已有 ref、scope/generation、同 scope ACTIVE 的约束，`session_file` 和 `config_version` 均已存在。当前最新迁移 0026 增加的是任务效果业务身份列。 | [0023 会话表](../../../assets/migrate/0023_pi_run_ledger.sql)、[会话模型](../../../src/model/dbModel/gtPiSession.py)、[0026 效果身份](../../../assets/migrate/0026_task_effect_identity.sql) | 权威化扩展当前表，保留历史映射。 |
 | `record_active()` 在 ref 改变时归档旧 ACTIVE 并插入新代次；该写入本身在事务中。 | `src/dal/db/gtPiSessionManager.py:71`、`:97`、`:105`、`:119` | 增加预留/完成两阶段，文件创建前不能把行标为 ACTIVE。 |
 | 当前 Runtime 客户端有 `(agent_id, scope_key)` 进程缓存，并调用 v1 创建接口；驱动随后关联 Run 与会话。 | `src/service/agentService/driver/piRuntimeClient.py:156`、`:170`；`src/service/agentService/driver/piDriver.py:223`、`:232` | 缓存只能优化，不能覆盖 DB 查询结果。 |
 | 运行时旧索引会把缺 `scopeKey` 的 task 记录排除出 scope 复用；任务 scope 通过 `task:<id>` 标识。 | `pi-runtime/src/sessions/sessionRegistry.ts:76`、`:78`；`src/service/piSessionService.py:40` | 旧 task 会话导入只归档，不猜任务归属续用。 |
@@ -57,7 +57,7 @@ Python/SQLite 决定“哪个 ref 属于该作用域”，Node/Pi 只负责为�
 
 ## schema 变更
 
-会话权威化迁移尚未发布，按实现落地时下一未占用的编号新增。若本方案先落地，目前可用 0026。若任务效果字段扩展先占用 0026，则使用 0027 或届时的空闲编号。两项工作的编号随合入顺序变化，已发布的 0023–0025 保持原样。
+会话权威化迁移尚未发布。0026 已被任务效果身份占用，按实现落地时使用下一个未占用的编号（当前为 0027）或届时的空闲编号。已发布的 0023–0026 保持原样，不得改写。
 
 新迁移在 `pi_sessions` 增加 `CREATING` 状态所需租约字段（如 owner、lease expiry、失败原因）及针对 CREATING 的 scope 部分唯一索引。保留当前 ACTIVE 部分唯一索引、generation 唯一约束和历史行。文件确认后才激活预留记录。相对 locator 迁移归入后续阶段，可另增字段或在核对完存量路径后转换现有列。
 

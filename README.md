@@ -40,7 +40,7 @@ Team、Dept、团队和成员均指 Agent 的组织结构，不是人类账号�
 
 范围与验收以[产品蓝图](.docs/design/2026-11-16-pi-runtime-integration/step1_product.md)为准，状态与下一步以[路线图](.docs/plans/roadmap.md)为准。V1 要打通真实两仓库的需求、版本化计划、双 Worker 独立 Worktree、测试与审查、本地集成、单人审批、文档知识版本、预算成本与故障恢复；现有聊天和执行账本只是基础。
 
-当前仍缺 Project/Repository、任务级 Worktree、结构化决策与项目知识、本地集成等核心能力。运行诊断只有后端查询服务，任务效果尚无业务写入方，会话数据库尚是镜像，租约与账本故障路径仍需补齐。默认集成到 `integration/*`，修改 `main` 和远程 push 分别须显式授权，保护用户未提交文件。
+当前仍缺 Project/Repository、任务级 Worktree、结构化决策与项目知识、本地集成等核心能力。运行诊断已含后端分页、HTTP 接口、WS 显式订阅与 Vue 页面；任务效果账本已接入 `update_task` 状态流转，租约支持续期并在工具执行前实时校验所有权，账本不可读时认领与待核查闸门失败闭合。会话数据库仍是 Node 分配的镜像，`task_attempts` 仍无业务写入方。默认集成到 `integration/*`，修改 `main` 和远程 push 分别须显式授权，保护用户未提交文件。
 
 V1 优先验收本地 Web 开发闭环；以下源码、Docker、TUI、桌面是已有运行或构建形态，不表示所有平台均已完成 V1 验收。在线策略学习与自动 Skill 发布不进入本版门槛。
 
