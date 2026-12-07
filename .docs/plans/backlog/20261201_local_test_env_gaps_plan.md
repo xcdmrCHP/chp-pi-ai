@@ -202,7 +202,7 @@ P0 打通启动链路后立刻暴露：`native` 已不是合法枚举值，请�
 
 ---
 
-### 5.3 方案 3：Windows 单元测试基线（P1）
+### 5.3 方案 3：Windows 单元测试基线（P1）【部分完成：跳过与路径断言已做，`WinError 32` 未真修】
 
 按 §3.2 的三类分别处理，口径不同：
 
@@ -210,7 +210,7 @@ P0 打通启动链路后立刻暴露：`native` 已不是合法枚举值，请�
 |------|------|------|------|
 | `containerService/` 假 docker 脚本 | 78 | `pytest.mark.skipif(os.name != "posix")` | 替身依赖 POSIX shell；真实容器验证在 CI ubuntu 的 `container-e2e.yml` |
 | 路径分隔符断言 | 6 unit + 1 integration/lifecycle | **真修**：断言改用 `Path` / `os.path.join` 比较 | 是测试写法把平台差异固化了，Linux 上通过 |
-| `WinError 32` 删库被占用（`tests/base.py:485`） | 2（均在 integration） | **真修**：`PermissionError` 有限次重试后仍失败则报错 | 直接 `suppress` 会把「连接泄漏」这类真 bug 一起吞掉 |
+| `WinError 32` 删库被占用（`tests/base.py:485`） | 2（均在 integration） | **部分完成**：已加有限次重试并让重试耗尽后报错；但**实测重试仍失败**，说明不是瞬时占用，而是进程内有未关闭的 aiosqlite 连接 | 不能用 `suppress` 吞掉；也不能靠加长重试掩盖，须定位泄漏连接（见本节「未解决」） |
 | `_safe_rel_path` 的 `..` 失效 | 2 | **修生产代码**，见 §5.8 | 是真实缺陷，不是测试写法问题 |
 
 #### 一个必须区分的反例：`_safe_rel_path`
@@ -223,9 +223,17 @@ P0 打通启动链路后立刻暴露：`native` 已不是合法枚举值，请�
 
 同一句「路径相关失败」背后是两种完全不同的东西，只看失败信息分不出来，必须看被测函数的行为。
 
-#### 验证标准
+#### 验证标准与实测
 
-`pytest tests/unit -q` 失败数从 86 降到 0，其中 78 条计入 skipped（skip 理由要写明依赖 POSIX shell）；`pytest tests/integration tests/lifecycle -q` 从 2 failed + 2 errors 降到 0（其中 `test_run_tool_call_basic` 由 §5.7 修复，`_safe_rel_path` 由 §5.8 修复）。
+- `pytest tests/unit -q`：Windows 上 1504 passed / 146 skipped / 0 failed；Linux 上 1650 passed（POSIX 不触发容器组跳过），两者均为 0 失败。
+- `tests/integration` + `tests/lifecycle`：本机仍有 `test_restore.py` 2 项 setup/teardown ERROR，均为 `WinError 32`（同 §5.3 表格末条），**未达「2 failed + 2 errors 降到 0」的原目标**。
+
+#### 未解决：`cleanup_sqlite_files` 的 `WinError 32`
+
+- 现象：`tests/integration/test_persistence_service/test_restore.py` 2 条 setup/teardown ERROR；`tests/api` 的 `test_backup_database_returns_created_backup` 同源。
+- 已排除：`git stash` 掉 `tests/base.py` 后现象不变，**不是本轮引入**，是既有缺陷；重试 10×0.2s 仍失败，说明不是瞬时占用。
+- 线索：`_get_test_db_path()` 按测试类哈希固定路径，同目录类复用同一 db 文件；`%TEMP%` 下大量 `teamagent_tests_*.db` 说明清理从未成功；测试进程退出后文件可删，占用来自**进程内**未关闭的 aiosqlite 连接。`ormService._reset()` 只 `aio_close()` + `unbind_database()`，`SqlitePoolBackend.close()` 只遍历 `self._connections`，若某连接 acquire 后 release 前被取消则不会进 close 列表。
+- **判定：属「真修」，不要 skip。** 下一步方向是在 `SqlitePoolBackend` 增加关闭后断言（`_acquired_count == 0`）把泄漏定位到具体 service，而不是继续加长重试。
 
 #### 明确不做
 
@@ -233,7 +241,7 @@ P0 打通启动链路后立刻暴露：`native` 已不是合法枚举值，请�
 
 ---
 
-### 5.4 方案 4：`killpg` 与 mypy（P1）
+### 5.4 方案 4：`killpg` 与 mypy（P1）【已实施】
 
 #### 根因
 
@@ -282,7 +290,7 @@ Git Bash 与 PowerShell 下脚本都指到 `.venv` 的 Python；`node scripts/sm
 
 另有一项属于「本机装一个包就能好」，但与上面的工具链不同，它暴露的是**依赖声明缺失**：
 
-### 5.7 方案 7：`tzdata` 依赖缺失（P1，产品缺陷）
+### 5.7 方案 7：`tzdata` 依赖缺失（P1，产品缺陷）【已实施】
 
 #### 根因
 
@@ -317,7 +325,7 @@ ZoneInfoNotFoundError 'No time zone found with key UTC'
 
 这条**不属于**「Windows 差异可豁免」。它和第 1~5 项不同：前者是测试写法或脚本问题，这条是运行时会真实影响 Agent 行为的依赖缺失。建议优先于方案 3 处理——它一条命令就能修，且修完能让集成基线少一个假红的干扰项。
 
-### 5.8 方案 8：`_safe_rel_path` 的 `..` 检查在 win32 失效（P1，产品缺陷）
+### 5.8 方案 8：`_safe_rel_path` 的 `..` 检查在 win32 失效（P1，产品缺陷）【已实施】
 
 #### 根因
 
@@ -372,9 +380,9 @@ if normalized == ".." or normalized.startswith("../"):
 | 批次 | 内容 | 为什么这个顺序 |
 |------|------|----------------|
 | 1 | 方案 1 + 方案 2（同批）**已完成** | 互相依赖：只修配置不修管道，就绪时间仍被缓冲拖住，看起来像没修好。修完才有可信的 API 基线，也是 CI 变绿的前提 |
-| 2 | 方案 7（tzdata）+ `_safe_rel_path` 修复 | 都是一条依赖 / 一处逻辑，成本极低；先做掉可以少两个假红项干扰后续判断，且后者是真实缺陷 |
-| 3 | 方案 3 | 本机 unit 基线。skip 与真修分开提交，避免「一提交里既有豁免又有修复」难以审阅 |
-| 4 | 方案 4 | 一次改动同时解决行为与类型，成本最低，可随时插入 |
+| 2 | 方案 7（tzdata）+ `_safe_rel_path` 修复 **已完成** | 都是一条依赖 / 一处逻辑，成本极低；先做掉可以少两个假红项干扰后续判断，且后者是真实缺陷 |
+| 3 | 方案 3 **部分完成**（跳过与路径断言已做；`WinError 32` 待定位连接泄漏） | 本机 unit 基线。skip 与真修分开提交，避免「一提交里既有豁免又有修复」难以审阅 |
+| 4 | 方案 4 **已完成** | 一次改动同时解决行为与类型，成本最低，可随时插入 |
 | 5 | 方案 5 | 开发体验，可与 2、3 并行，不阻塞任何验收 |
 | - | 方案 6 | 按需，独立于以上全部 |
 
@@ -522,6 +530,6 @@ for p in ['../other-agent/secret.txt','a/../../b','src/main.py']:
 
 ## 10. 不在本计划范围内
 
-- 工作区已有的未提交改动 `src/backend_main.py`（单实例 PID 检查的异常类型）。它把 `ProcessLookupError` 放宽为 `OSError`，在 Windows 上确实修好了误报，但范围过大：POSIX 上 `PermissionError` 也是 `OSError` 子类，含义是「进程存在但无权发信号」，现在会被当成「可启动」而放过第二个实例。应单独处理，归入 `note/pitfalls/`，不与本计划混在一起。
+- `src/backend_main.py` 的 `except (..., OSError)` 放宽（已随 `0ad372b0` 进入仓库）。它在 Windows 上修好了误报，但 POSIX 上 `PermissionError` 也是 `OSError` 子类，会被当成「可启动」而放过第二个实例。**已记录到 [pitfalls/backend-main-single-instance-oserror.md](../../note/pitfalls/backend-main-single-instance-oserror.md)**，修正属产品行为变化，需单独批准后提交。
 - 产品 V1 第 3/4/5 批的任何功能实现。
 - 多账号、RBAC、人类团队管理（不在产品范围内）。
