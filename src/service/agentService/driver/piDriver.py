@@ -32,7 +32,7 @@ from constants import (
 from dal.db import gtAgentRunLeaseManager
 from exception import TogoException
 from model.dbModel.gtScheduleJob import GtScheduleJob
-from service import agentActivityService, piSessionService, piToolBridgeService, taskRunService
+from service import agentActivityService, piSessionService, piToolBridgeService, taskRunService, worktreeService
 from service.piRunEventService import RunEventCollector
 
 from .base import AgentDriver, AgentDriverConfig, AgentDriverHost, AgentTurnSetup
@@ -238,13 +238,18 @@ class PiAgentDriver(AgentDriver):
         result: PiRunResult | None = None
         try:
             session_mode, scope_key = self._session_scope(job)
+            # 工作目录按 job 解析：任务绑了仓库就用它的 worktree，否则回退到 Agent 目录。
+            # 必须在取会话前算出 cwd —— Pi 的会话与工作目录绑定，先取会话再换目录，
+            # 之后打开的会话会指向错误的位置。worktree 创建失败会在此抛出，本轮即失败。
+            run_cwd = await worktreeService.resolve_cwd_for_job(job)
+            session_cwd = run_cwd or self.host.agent_workdir
             # 经服务层取会话：它除了向运行时申请，还会把"该作用域当前用哪个会话"
             # 同步进账本（迁移 0023 的 pi_sessions），使映射在重启/索引丢失后仍有据可查。
             session_ref = await piSessionService.ensure_session(
                 self._client,
                 agent_id=self.host.gt_agent.id,
                 team_id=self._team_id,
-                cwd=self.host.agent_workdir,
+                cwd=session_cwd,
                 session_mode=session_mode,
                 scope_key=scope_key,
             )

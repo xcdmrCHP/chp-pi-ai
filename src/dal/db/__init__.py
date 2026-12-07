@@ -21,6 +21,7 @@ from . import gtRunEventManager
 from . import gtTaskEffectManager
 from . import gtProjectManager
 from . import gtRepositoryManager
+from . import gtTaskWorktreeManager
 
 __all__ = [
     "gtAgentActivityManager",
@@ -44,4 +45,5 @@ __all__ = [
     "gtTaskEffectManager",
     "gtProjectManager",
     "gtRepositoryManager",
+    "gtTaskWorktreeManager",
 ]

@@ -464,6 +464,17 @@ class EffectStatus(EnhanceEnum):
     UNKNOWN   = auto()  # 结果不可确认，需人工核对
 
 
+class WorktreeStatus(EnhanceEnum):
+    """任务 Worktree 的生命周期状态（迁移 0028）。
+
+    ACTIVE 表示目录可用；REMOVED 表示已显式清理（保留行以便追溯分支与路径）；
+    FAILED 表示创建失败，需要人工介入，避免下次误以为可以直接复用。
+    """
+    ACTIVE  = auto()
+    REMOVED = auto()
+    FAILED  = auto()
+
+
 class TurnStepResult(EnhanceEnum):
     """Turn 内部单步推进结果枚举。"""
     TURN_DONE = auto()                      # finish 类工具执行成功，turn 结束

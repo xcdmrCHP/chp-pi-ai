@@ -295,6 +295,7 @@ AppConfig
 | GET/PUT/DELETE | `/projects/{id}.json` | 项目详情、更新、删除（有绑定任务时拒绝删除） |
 | GET/POST | `/projects/{id}/repositories/list.json`、`/create.json` | 项目下仓库列表与登记 |
 | PUT/DELETE | `/projects/{id}/repositories/{repo_id}.json` | 仓库更新与删除（被任务引用时拒绝） |
+| GET/DELETE | `/tasks/{id}/worktree.json` | 查看任务 worktree；仅终态任务可清理 |
 | POST | `/task_effects/{id}/resolution.json` | 对 UNKNOWN 效果写出人工核查结论 |
 | POST | `/schedule_jobs/{id}/reconciliation.json` | 人工解除 Run/job 待核查（两种语义） |
 | GET | `/runs/list.json` | 运行列表（按 id 倒序，有界分页，支持 team/agent/job 过滤） |
@@ -360,11 +361,13 @@ AppConfig
 | `GtRunEvent` | run_events | 运行事件流（按 run_id + seq 唯一） |
 | `GtProject` | projects | 项目（工作台入口，root_path 为普通目录） |
 | `GtRepository` | repositories | 项目下的 Git 仓库（(project_id, name) 唯一） |
+| `GtTaskWorktree` | task_worktrees | 任务级 Worktree 记录（(task_id, repository_id) 唯一） |
 
 所有模型基于 Peewee ORM，数据库为 SQLite（`STORAGE_ROOT/data/data.db`，开发模式即
 `dev_storage_root/data/data.db`）。表结构以 `assets/migrate/` 的迁移为准，当前最新为
-`0027_projects_and_repositories.sql`。迁移 0027 还给 `teams` 与 `agent_tasks` 各加了可空的
-`project_id`（任务另有 `repository_id`），为空即未归属，行为与升级前一致。
+`0028_task_worktrees.sql`。迁移 0027 给 `teams` 与 `agent_tasks` 加了可空的 `project_id`
+（任务另有 `repository_id`），为空即未归属；迁移 0028 建 `task_worktrees`，同一
+`(task_id, repository_id)` 只允许一个 worktree。
 
 ---
 
@@ -383,6 +386,7 @@ AppConfig
 | `ScheduleJobType` / `ScheduleJobStatus` | 调度 job 类型与状态（PENDING / RUNNING / COMPLETED / FAILED / CANCELLED） |
 | `TaskRunStatus` | 运行账本状态（QUEUED / CLAIMED / RUNNING / SETTLING / SUCCEEDED / FAILED / CANCELLED / NEEDS_RECONCILIATION） |
 | `EffectStatus` | 副作用状态（PENDING / SUCCEEDED / FAILED / UNKNOWN）；UNKNOWN 阻断自动重试 |
+| `WorktreeStatus` | 任务 Worktree 状态（ACTIVE / REMOVED / FAILED） |
 | `ReconciliationResolution` | 待核查解除语义（`NO_EFFECT_RETRY` / `EFFECT_CONFIRMED_DONE`） |
 | `AgentActivityType` | 活动类型（LLM_INFER / TOOL_CALL / COMPACT / AGENT_STATE） |
 | `AgentHistoryTag` | 历史记录标签（ROOM_TURN_BEGIN / COMPACT_SUMMARY 等） |

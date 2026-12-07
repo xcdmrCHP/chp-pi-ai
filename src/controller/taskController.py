@@ -8,7 +8,7 @@
 """
 from controller.baseController import BaseHandler
 from dal.db import gtAgentTaskManager
-from service import taskService
+from service import taskService, worktreeService
 from util import assertUtil
 
 
@@ -58,3 +58,26 @@ class TaskEventsHandler(BaseHandler):
                 truncate_content=False,
             )
         )
+
+
+class TaskWorktreeHandler(BaseHandler):
+    """GET/DELETE /tasks/<task_id>/worktree.json - 查看或清理任务的 worktree。
+
+    DELETE 只允许任务已结束（DONE/CANCELLED）：运行中清理会让正在跑的进程失去工作目录。
+    日常不自动清理，worktree 是审查与集成的证据，需显式操作。
+    """
+
+    async def get(self, task_id_str: str) -> None:
+        task = await gtAgentTaskManager.get_task(int(task_id_str))
+        assertUtil.assertNotNull(
+            task, error_message=f"Task ID '{task_id_str}' not found", error_code="task_not_found",
+        )
+        self.return_success(worktrees=await worktreeService.list_for_task(task.id))
+
+    async def delete(self, task_id_str: str) -> None:
+        task = await gtAgentTaskManager.get_task(int(task_id_str))
+        assertUtil.assertNotNull(
+            task, error_message=f"Task ID '{task_id_str}' not found", error_code="task_not_found",
+        )
+        removed = await worktreeService.remove_for_task(task)
+        self.return_success(removed=removed)
