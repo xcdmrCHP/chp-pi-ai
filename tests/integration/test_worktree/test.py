@@ -61,7 +61,7 @@ class TestWorktree(ServiceTestCase):
     async def _setup_project_repo_task(self, tmp_path, monkeypatch, *, bind: bool = True):
         """建项目+仓库+任务，并把 worktree 根指向临时目录。"""
         await self._reset()
-        monkeypatch.setattr(worktreeService, "_container_enabled", lambda: False)
+        monkeypatch.setattr(worktreeService, "container_enabled", lambda: False)
         monkeypatch.setattr(
             worktreeService, "_worktree_root", lambda: str(tmp_path / "worktrees"),
         )
@@ -122,13 +122,12 @@ class TestWorktree(ServiceTestCase):
         _p, _r, task = await self._setup_project_repo_task(tmp_path, monkeypatch, bind=False)
         assert await worktreeService.ensure_for_task(task) is None
 
-    async def test_container_enabled_is_rejected(self, tmp_path, monkeypatch) -> None:
-        """容器开启时明确拒绝：容器看不到 worktree，继续跑会改错位置。"""
+    async def test_worktree_created_even_when_container_enabled(self, tmp_path, monkeypatch) -> None:
+        """容器开启时仍创建 worktree：由驱动另起临时容器挂载它，而不是拒绝任务。"""
         _p, _r, task = await self._setup_project_repo_task(tmp_path, monkeypatch)
-        monkeypatch.setattr(worktreeService, "_container_enabled", lambda: True)
-        with pytest.raises(TogoException) as err:
-            await worktreeService.ensure_for_task(task)
-        assert err.value.error_code == worktreeService.ERROR_WORKTREE_CONTAINER_UNSUPPORTED
+        monkeypatch.setattr(worktreeService, "container_enabled", lambda: True)
+        record = await worktreeService.ensure_for_task(task)
+        assert record is not None and os.path.isdir(record.path)
 
     async def test_remove_requires_terminal_task(self, tmp_path, monkeypatch) -> None:
         """运行中的任务不允许清理 worktree。"""
@@ -188,7 +187,7 @@ class TestWorktreeConcurrency(ServiceTestCase):
         await GtAgentTask.delete().aio_execute()
         await GtRepository.delete().aio_execute()
         await GtProject.delete().aio_execute()
-        monkeypatch.setattr(worktreeService, "_container_enabled", lambda: False)
+        monkeypatch.setattr(worktreeService, "container_enabled", lambda: False)
         monkeypatch.setattr(worktreeService, "_worktree_root", lambda: str(tmp_path / "worktrees"))
 
         root = tmp_path / "proj"

@@ -39,6 +39,8 @@ class ToolCallContext:
     # Pi 运行标识：只在运行时回调路径上有值。工具据此判断"这是不是 Pi 调用"
     # （例如状态流转必须带版本），以及把任务效果记到具体运行上。
     run_id: str | None = None
+    # 本次运行使用的容器：任务级 worktree 时是临时容器 ID，否则 None（走 Agent 持久容器）。
+    container_id: str | None = None
 
 _rooms: Dict[str, ChatRoom] = {}  # room_key -> ChatRoom
 _rooms_by_id: Dict[int, ChatRoom] = {}

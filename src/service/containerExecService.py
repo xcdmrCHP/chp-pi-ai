@@ -50,6 +50,8 @@ s_status = ServiceStatusInfo(name="containerExecService")
 EXEC_LABEL_AGENT = "com.chp-pi-ai.exec_agent_id"
 #: 容器名前缀：与 gtsp 容器（`agent-t{team}-a{id}-{record}`）明确区分开。
 EXEC_CONTAINER_PREFIX = "chp-pi-ai-exec-"
+#: 临时运行容器的标签键：值为 run_id，供按运行清理残留容器。
+EXEC_LABEL_RUN = "com.chp-pi-ai.exec_run_id"
 #: 保活命令：容器主进程必须常驻，否则 `docker exec` 无处可进。
 _EXEC_KEEPALIVE = ["sleep", "infinity"]
 
@@ -184,6 +186,76 @@ def _build_create_args(agent_id: int, agent_workdir: str, shared_workdir: str) -
     ]
 
 
+def _build_run_create_args(
+    *, config, name: str, run_id: str, worktree_host_path: str, shared_workdir: str,
+) -> list[str]:
+    """构造临时运行容器的 `docker create` 参数。
+
+    与持久 Agent 容器的区别只有两点：把 **worktree** 挂到 `CONTAINER_SELF_MOUNT_PATH`
+    （而不是 Agent 私有目录），以及打上 run_id 标签便于按运行清理。
+    其余网络/资源/用户限制与持久容器完全一致 —— 隔离边界不因临时而放松。
+    """
+    return [
+        "create",
+        "--name", name,
+        "--label", f"{EXEC_LABEL_RUN}={run_id}",
+        "--init",
+        # 工作目录仍是 SELF 挂载点：工具的相对路径语义不变，模型无需知道目录已换成 worktree。
+        "--workdir", CONTAINER_SELF_MOUNT_PATH,
+        "--mount", f"type=bind,src={worktree_host_path},dst={CONTAINER_SELF_MOUNT_PATH}",
+        "--mount", f"type=bind,src={shared_workdir},dst={CONTAINER_SHARED_MOUNT_PATH},readonly",
+        "--network", config.network,
+        "--cpus", str(config.cpus),
+        "--memory", str(config.memory),
+        "--pids-limit", str(config.pids_limit),
+        "--security-opt", "no-new-privileges",
+        "--env", "HOME=/tmp",
+        *(["--user", config.user] if config.user else []),
+        config.image,
+        *_EXEC_KEEPALIVE,
+    ]
+
+
+async def create_run_container(agent_id: int, run_id: str, worktree_host_path: str) -> str:
+    """为一次运行创建临时容器（挂 worktree），返回容器 ID。
+
+    为什么按 run 新建而不是复用 Agent 持久容器：持久容器的挂载在创建时固化，
+    要让它看到 worktree 只能删了重建，而容器里可能有用户未提交的产物。
+    临时容器跑完即删，既不碰持久容器，也保证任务只在 worktree 上改文件。
+    """
+    config = _config()
+    if config is None:
+        raise TogoException("执行容器未启用", ERROR_CONTAINER_EXEC_DISABLED)
+    _agent_workdir, shared_workdir = await _agent_workdirs(agent_id)
+    os.makedirs(shared_workdir, exist_ok=True)
+    # 名称带 run_id 与随机后缀：同一 run 重试时旧临时容器可能尚未清理，避免重名冲突。
+    import uuid
+
+    name = f"{EXEC_CONTAINER_PREFIX}run-{run_id}-{uuid.uuid4().hex[:6]}"
+    cli = get_cli()
+    created = await cli.run(
+        _build_run_create_args(
+            config=config, name=name, run_id=run_id,
+            worktree_host_path=worktree_host_path, shared_workdir=shared_workdir,
+        ),
+        timeout_sec=60,
+    )
+    container_id = created.stdout.strip()
+    if not container_id:
+        raise TogoException("临时运行容器创建返回空 ID", ERROR_CONTAINER_EXEC_FAILED)
+    await cli.run(["start", container_id], timeout_sec=60)
+    logger.info("临时运行容器已创建: run=%s container=%s", run_id, container_id[:12])
+    return container_id
+
+
+async def remove_run_container(container_id: str) -> None:
+    """删除临时运行容器；失败只告警，不覆盖业务结果（残留由 run_id 标签兜底清理）。"""
+    try:
+        await get_cli().run(["rm", "-f", container_id], timeout_sec=60)
+    except Exception:
+        logger.warning("删除临时运行容器失败: container=%s", container_id[:12], exc_info=True)
+
+
 async def _find_container(cli: DockerCli, agent_id: int) -> str | None:
     """按标签查找该 Agent 已在运行的执行容器；不存在返回 None。"""
     result = await cli.run(
@@ -251,6 +323,7 @@ async def run_in_container(
     *,
     timeout_sec: float | None = None,
     stdin_data: bytes | None = None,
+    container_id: str | None = None,
 ) -> ExecResult:
     """在 Agent 的执行容器里跑一条命令。
 
@@ -260,7 +333,9 @@ async def run_in_container(
     config = _config()
     if config is None:
         raise TogoException("执行容器未启用", ERROR_CONTAINER_EXEC_DISABLED)
-    container_id = await ensure_container(agent_id)
+    # 有显式容器（任务级临时容器）就用它，否则用 Agent 持久容器。
+    if container_id is None:
+        container_id = await ensure_container(agent_id)
     cli = get_cli()
     timeout = timeout_sec if timeout_sec is not None else float(config.exec_timeout_seconds)
 
@@ -314,13 +389,13 @@ def _safe_rel_path(path: str) -> str:
     return normalized
 
 
-async def read_file(agent_id: int, path: str) -> ExecResult:
+async def read_file(agent_id: int, path: str, *, container_id: str | None = None) -> ExecResult:
     """读取容器内文件（相对 Agent 私有目录）。"""
     rel = _safe_rel_path(path)
-    return await run_in_container(agent_id, f"cat -- {_shell_quote(rel)}")
+    return await run_in_container(agent_id, f"cat -- {_shell_quote(rel)}", container_id=container_id)
 
 
-async def write_file(agent_id: int, path: str, content: str) -> ExecResult:
+async def write_file(agent_id: int, path: str, content: str, *, container_id: str | None = None) -> ExecResult:
     """写入容器内文件。
 
     内容走 stdin 而不是拼进命令行：命令行长度有上限，且内容里的引号/换行会破坏转义。
@@ -332,13 +407,14 @@ async def write_file(agent_id: int, path: str, content: str) -> ExecResult:
         agent_id,
         f"{prefix}cat > {_shell_quote(rel)}",
         stdin_data=content.encode("utf-8"),
+        container_id=container_id,
     )
 
 
-async def list_dir(agent_id: int, path: str = ".") -> ExecResult:
+async def list_dir(agent_id: int, path: str = ".", *, container_id: str | None = None) -> ExecResult:
     """列出容器内目录（相对 Agent 私有目录）。"""
     rel = _safe_rel_path(path or ".")
-    return await run_in_container(agent_id, f"ls -la -- {_shell_quote(rel)}")
+    return await run_in_container(agent_id, f"ls -la -- {_shell_quote(rel)}", container_id=container_id)
 
 
 def _shell_quote(value: str) -> str:
@@ -369,9 +445,9 @@ async def shutdown() -> None:
 # ---------------------------------------------------------------------------
 
 
-async def tool_bash(agent_id: int, command: str) -> dict:
+async def tool_bash(agent_id: int, command: str, *, container_id: str | None = None) -> dict:
     """工具实现：在容器内执行命令，返回结构化结果。"""
-    result = await run_in_container(agent_id, command)
+    result = await run_in_container(agent_id, command, container_id=container_id)
     return {
         "success": result.ok,
         "exit_code": result.exit_code,
@@ -380,25 +456,25 @@ async def tool_bash(agent_id: int, command: str) -> dict:
     }
 
 
-async def tool_read_file(agent_id: int, path: str) -> dict:
+async def tool_read_file(agent_id: int, path: str, *, container_id: str | None = None) -> dict:
     """工具实现：读取文件。"""
-    result = await read_file(agent_id, path)
+    result = await read_file(agent_id, path, container_id=container_id)
     if not result.ok:
         return {"success": False, "message": f"读取失败（退出码 {result.exit_code}）: {result.stdout[-2000:]}"}
     return {"success": True, "content": result.stdout}
 
 
-async def tool_write_file(agent_id: int, path: str, content: str) -> dict:
+async def tool_write_file(agent_id: int, path: str, content: str, *, container_id: str | None = None) -> dict:
     """工具实现：写入文件。"""
-    result = await write_file(agent_id, path, content)
+    result = await write_file(agent_id, path, content, container_id=container_id)
     if not result.ok:
         return {"success": False, "message": f"写入失败（退出码 {result.exit_code}）: {result.stdout[-2000:]}"}
     return {"success": True, "message": f"已写入 {path}"}
 
 
-async def tool_list_dir(agent_id: int, path: str = ".") -> dict:
+async def tool_list_dir(agent_id: int, path: str = ".", *, container_id: str | None = None) -> dict:
     """工具实现：列出目录。"""
-    result = await list_dir(agent_id, path)
+    result = await list_dir(agent_id, path, container_id=container_id)
     if not result.ok:
         return {"success": False, "message": f"列目录失败（退出码 {result.exit_code}）: {result.stdout[-2000:]}"}
     return {"success": True, "content": result.stdout}

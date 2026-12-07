@@ -55,6 +55,8 @@ class PiRunContext:
     # 转成 str 再解析会丢类型（"2" 无法回推成成员），协作任务因此被误判成房间轮次。
     job_type: ScheduleJobType = ScheduleJobType.ROOM_MESSAGE
     agent_task_id: int | None = None
+    # 任务级临时容器 ID（容器开启且任务有 worktree 时由驱动创建），供容器工具执行时使用。
+    run_container_id: str | None = None
     # 已返回给模型的工具结论，键为 tool_call_id。
     results: dict[str, "PiToolResult"] = field(default_factory=dict)
 
@@ -83,6 +85,7 @@ def register_run(
     job_id: int | None = None,
     job_type: ScheduleJobType = ScheduleJobType.ROOM_MESSAGE,
     agent_task_id: int | None = None,
+    run_container_id: str | None = None,
 ) -> PiRunContext:
     """登记一次运行。重复登记同一 run_id 视为同一运行（幂等）。"""
     existing = _runs.get(run_id)
@@ -97,6 +100,7 @@ def register_run(
         job_id=job_id,
         job_type=job_type,
         agent_task_id=agent_task_id,
+        run_container_id=run_container_id,
     )
     _runs[run_id] = context
     return context
@@ -496,6 +500,8 @@ def _build_tool_call_context(context: PiRunContext, tool_name: str) -> ToolCallC
         schedule_job=job,
         # 运行标识让工具层区分 Pi 调用（状态流转必须带版本），并把效果记到具体运行。
         run_id=context.run_id,
+        # 有临时运行容器时容器工具用它；否则为空，走 Agent 持久容器。
+        container_id=context.run_container_id,
     )
 
 

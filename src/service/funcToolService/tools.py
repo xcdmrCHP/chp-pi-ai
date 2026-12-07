@@ -1493,7 +1493,9 @@ async def container_bash(command: str, _context: ToolCallContext = None) -> dict
     from service import containerExecService
 
     try:
-        return await containerExecService.tool_bash(_context.agent_id, command)
+        return await containerExecService.tool_bash(
+            _context.agent_id, command, container_id=getattr(_context, "container_id", None),
+        )
     except TogoException as exc:
         return _tool_error_result(exc)
 
@@ -1509,7 +1511,9 @@ async def container_read_file(path: str, _context: ToolCallContext = None) -> di
     from service import containerExecService
 
     try:
-        return await containerExecService.tool_read_file(_context.agent_id, path)
+        return await containerExecService.tool_read_file(
+            _context.agent_id, path, container_id=getattr(_context, "container_id", None),
+        )
     except TogoException as exc:
         return _tool_error_result(exc)
 
@@ -1526,7 +1530,9 @@ async def container_write_file(path: str, content: str, _context: ToolCallContex
     from service import containerExecService
 
     try:
-        return await containerExecService.tool_write_file(_context.agent_id, path, content)
+        return await containerExecService.tool_write_file(
+            _context.agent_id, path, content, container_id=getattr(_context, "container_id", None),
+        )
     except TogoException as exc:
         return _tool_error_result(exc)
 
@@ -1542,7 +1548,9 @@ async def container_list_dir(path: str = ".", _context: ToolCallContext = None) 
     from service import containerExecService
 
     try:
-        return await containerExecService.tool_list_dir(_context.agent_id, path)
+        return await containerExecService.tool_list_dir(
+            _context.agent_id, path, container_id=getattr(_context, "container_id", None),
+        )
     except TogoException as exc:
         return _tool_error_result(exc)
 

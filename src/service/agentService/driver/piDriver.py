@@ -32,7 +32,14 @@ from constants import (
 from dal.db import gtAgentRunLeaseManager
 from exception import TogoException
 from model.dbModel.gtScheduleJob import GtScheduleJob
-from service import agentActivityService, piSessionService, piToolBridgeService, taskRunService, worktreeService
+from service import (
+    agentActivityService,
+    containerExecService,
+    piSessionService,
+    piToolBridgeService,
+    taskRunService,
+    worktreeService,
+)
 from service.piRunEventService import RunEventCollector
 
 from .base import AgentDriver, AgentDriverConfig, AgentDriverHost, AgentTurnSetup
@@ -221,6 +228,18 @@ class PiAgentDriver(AgentDriver):
         # 而 takeover 一旦发生，本进程后续的工具调用会被所有权校验拒绝。
         renew_task = asyncio.create_task(self._renew_lease_periodically(run_id, lease_epoch))
 
+        # 先解析工作目录：任务绑仓库时是 worktree 路径，否则为空（回退 Agent 目录）。
+        # 必须在登记上下文之前完成——容器工具要拿临时容器 ID，worktree 创建失败也应
+        # 在登记之前抛出，避免留下一个"已登记但没有工作目录"的半状态。
+        run_cwd = await worktreeService.resolve_cwd_for_job(job)
+        run_container_id: str | None = None
+        if run_cwd is not None and worktreeService.container_enabled():
+            # 容器开启且任务有 worktree：为该 run 起一个挂 worktree 的临时容器。
+            # 不碰 Agent 持久容器（其挂载已固化，重建会毁掉容器内未提交产物）。
+            run_container_id = await containerExecService.create_run_container(
+                self.host.gt_agent.id, run_id, run_cwd,
+            )
+
         # 登记业务上下文，运行时的工具回调才有归属可查。
         # job_type 与 agent_task_id 必须一并传：`finish_action` 靠它们判断协作任务，
         # 缺失时会把「任务还没做完」的收尾误判为合法结束。
@@ -233,15 +252,13 @@ class PiAgentDriver(AgentDriver):
             job_id=job.id,
             job_type=job.job_type,
             agent_task_id=task_data.get("agent_task_id"),
+            run_container_id=run_container_id,
         )
         self._active_run_id = run_id
         result: PiRunResult | None = None
         try:
             session_mode, scope_key = self._session_scope(job)
-            # 工作目录按 job 解析：任务绑了仓库就用它的 worktree，否则回退到 Agent 目录。
-            # 必须在取会话前算出 cwd —— Pi 的会话与工作目录绑定，先取会话再换目录，
-            # 之后打开的会话会指向错误的位置。worktree 创建失败会在此抛出，本轮即失败。
-            run_cwd = await worktreeService.resolve_cwd_for_job(job)
+            # 复用上面已解析的工作目录：任务绑仓库时是 worktree，否则回退 Agent 目录。
             session_cwd = run_cwd or self.host.agent_workdir
             # 经服务层取会话：它除了向运行时申请，还会把"该作用域当前用哪个会话"
             # 同步进账本（迁移 0023 的 pi_sessions），使映射在重启/索引丢失后仍有据可查。
@@ -299,6 +316,9 @@ class PiAgentDriver(AgentDriver):
             # 无论成功失败都收尾：残留上下文会让后续 run 复用过期租约；
             # 未拿到回执的工具调用在这里被标成 UNKNOWN（不是失败，也不代表已生效）。
             await piToolBridgeService.finalize_run(run_id)
+            if run_container_id is not None:
+                # 临时容器用完即删；失败只告警（由 run_id 标签兜底清理残留）。
+                await containerExecService.remove_run_container(run_container_id)
 
         self.last_run_result = result
         try:

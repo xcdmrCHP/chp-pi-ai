@@ -2,8 +2,8 @@
 
 设计边界：
 - 只有绑定了仓库的任务才开 worktree；未绑定任务沿用 Agent 工作目录，行为不变。
-- 容器开启时不支持：容器挂的是 Agent 目录，看不到 worktree，继续跑会让模型改错位置，
-  因此明确拒绝而不是静默降级。
+- 容器开启时：由驱动为该 run 创建挂 worktree 的临时容器，跑完删除；不使用持久容器
+  （持久容器挂载在创建时固化，重建会毁掉容器内未提交产物）。
 - 同一 (task, repository) 幂等：已有 ACTIVE 且目录存在就复用；目录丢失则重建。
 - 任务终态后不自动删：worktree 是审查与集成的证据，由显式接口清理。
 """
@@ -60,8 +60,13 @@ def _repo_lock(repository_id: int) -> asyncio.Lock:
     return lock
 
 
-def _container_enabled() -> bool:
-    """读取 Agent 容器开关；容器开启时不支持任务级 worktree（见模块文档）。"""
+def container_enabled() -> bool:
+    """读取 Agent 容器开关。
+
+    容器开启时任务仍可用 worktree：驱动会为该 run 起一个**临时容器**挂载 worktree，
+    跑完即删（见 piDriver 与 containerExecService.create_run_container）。
+    这里只提供开关给驱动判断，不再用来拒绝任务。
+    """
     try:
         return bool(configUtil.get_app_config().setting.agent_container.enabled)
     except Exception:
@@ -165,13 +170,6 @@ async def ensure_for_task(task: GtAgentTask) -> GtTaskWorktree | None:
         raise TogoException(
             f"仓库所属项目不存在: repository={repo.id}", ERROR_WORKTREE_PATH_INVALID,
         )
-    if _container_enabled():
-        raise TogoException(
-            "Agent 容器开启时不支持任务级 worktree：容器挂载的是 Agent 目录，"
-            "看不到 worktree。请先关闭 agent_container 再让任务使用仓库。",
-            ERROR_WORKTREE_CONTAINER_UNSUPPORTED,
-        )
-
     # 同仓库的创建/重建串行：避免 prune 与 add 交错、或两个任务同时读不到记录。
     async with _repo_lock(repo.id):
         existing = await gtTaskWorktreeManager.get_for_task_repo(task.id, repo.id)

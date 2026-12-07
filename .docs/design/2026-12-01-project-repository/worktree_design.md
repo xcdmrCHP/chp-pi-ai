@@ -38,7 +38,7 @@ task_worktrees
 | 已有 ACTIVE 记录且目录存在 | 复用，不重复创建（重复会分化改动） |
 | 记录在但目录丢失 | 先 `git worktree prune`，分支存在则复用分支、否则 `-b` 新建，再重建目录 |
 | 创建失败 | 清理半成品目录并抛 `worktree_create_failed`，本轮失败 |
-| Agent 容器开启 | 拒绝：`worktree_container_unsupported`。容器挂的是 Agent 目录，看不到 worktree |
+| Agent 容器开启 | 为该 run 创建临时容器挂 worktree，跑完删除；不碰 Agent 持久容器 |
 | 任务非终态清理 | 拒绝：`worktree_task_not_terminal` |
 | 终态清理 | `git worktree remove --force` 后标记 REMOVED，不删行（保留分支与路径事实） |
 
@@ -71,6 +71,6 @@ session_cwd = run_cwd or self.host.agent_workdir
 
 - **容器不挂 worktree**：容器开启时拒绝任务级 Worktree，而不是降级。3-B-2 会改成按 run 挂载。
 - **仓库锁的范围**：同一仓库的 worktree 创建/删除已用进程内互斥锁串行化（单实例部署足够）。跨进程或多实例的仓库锁要等集成批次（真正合并到同一目标分支时才有必要），不能把进程内锁当成跨进程保证。
-- **容器不挂 worktree（待决策）**：容器是按 Agent 创建并持久化的，挂载在创建时固化。要让容器内看到 worktree，需要「创建时额外挂 worktrees 根 + 按 run 指定 workdir」，且对已存在的旧容器必须重建——这会删除用户已建的容器。当前保持「容器开启时拒绝任务 worktree」的安全默认，改造需产品决策。
+- **容器执行（已实现）**：容器开启且任务有 worktree 时，为该 run 创建一个**临时容器**，把 worktree 挂到 `CONTAINER_SELF_MOUNT_PATH`，跑完即 `rm -f`。不使用 Agent 持久容器（其挂载在创建时固化，重建会毁容器内未提交产物）。临时容器带 `run_id` 标签，便于按运行清理残留；资源与网络限制与持久容器一致。
 - **空间**：每个 worktree 是一份完整工作副本，大仓库占空间；本批终态保留，3-B-2 再定回收策略。
 - **数据漂移**：项目/仓库路径在创建时校验；之后目录被搬走或 `.git` 被删，本批不会自动察觉。
