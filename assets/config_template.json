@@ -80,5 +80,20 @@
       "enabled": false,
       "api_key": ""
     }
+  },
+  "integration": {
+    "_comment": "本地集成策略；默认关闭。开启后接口才能触发合并到 integration/* 分支，push 永不由本配置触发。",
+    "enabled": false,
+    "target_branch_template": "integration/{project}/{timestamp}",
+    "base_branch": "",
+    "cleanup_worktree_after_success": true,
+    "create_backup_branch": true,
+    "conflict": {
+      "_comment": "冲突解决：默认关闭 AI 自动改写；即使开启，失败或超次数也回退人工，绝不强行提交。",
+      "enabled": false,
+      "model": "",
+      "max_attempts": 2,
+      "fallback_to_manual": true
+    }
   }
 }

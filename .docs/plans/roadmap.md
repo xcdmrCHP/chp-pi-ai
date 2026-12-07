@@ -468,6 +468,7 @@
 - [项目与仓库元数据：产品范围](../design/2026-12-01-project-repository/step1_product.md)
 - [项目与仓库元数据：技术设计](../design/2026-12-01-project-repository/step2_technical.md)
 - [任务级 Worktree：技术设计](../design/2026-12-01-project-repository/worktree_design.md)
+- [审查与本地集成：设计与配置](../design/2026-12-01-project-repository/review_integration_design.md)
 
 ### V1
 - [产品文档](../design/2026-03-05-dual-agent-single-room/step1_product.md)

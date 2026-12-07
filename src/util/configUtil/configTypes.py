@@ -311,6 +311,54 @@ class DevConfig(BaseModel):
     latest_release: str = ""  # 手动指定最新版本号，用于测试自动升级 UI；为空时走 GitHub API
 
 
+class IntegrationConflictConfig(BaseModel):
+    """冲突解决策略：AI 自动解决 + 人工兜底。
+
+    全部可配置：是否允许 AI 解决、用哪个模型、失败时是否回退人工。
+    **安全默认是关闭**（enabled=False）：自动改写冲突文件风险最高，必须由使用者显式打开，
+    并且即使打开，失败或超次数仍回退人工，绝不强行提交一个来路不明的合并结果。
+    """
+    model_config = ConfigDict(extra="ignore")
+
+    # 是否允许 AI 自动解决合并冲突；默认关闭。
+    enabled: bool = False
+    # 解冲突用的模型引用（provider/model）。留空表示复用 default_models.primary。
+    model: str = ""
+    # 单次冲突最多让 AI 尝试几轮；超过即回退人工，避免无限重试。
+    max_attempts: int = 2
+    # AI 仍未干净解决时是否回退到「暂停保留现场」。关闭则整批失败（但不回滚已合并的仓库）。
+    fallback_to_manual: bool = True
+
+
+class IntegrationConfig(BaseModel):
+    """本地集成策略（批次 3-C）。所有阈值与开关都可配置，不写死在代码里。
+
+    默认关闭：集成会改动仓库分支，必须由使用者显式开启；`push` 无论怎么配都不会自动执行，
+    远程推送始终需要单独授权。
+    """
+    model_config = ConfigDict(extra="ignore")
+
+    # 是否允许通过接口触发本地集成；默认关闭。
+    enabled: bool = False
+    # 集成目标分支模板；支持 {project}/{repo}/{timestamp} 占位。默认每次集成一个分支。
+    target_branch_template: str = "integration/{project}/{timestamp}"
+    # 集成基线分支覆盖；留空表示用每个仓库自己的 default_branch。
+    base_branch: str = ""
+    # 集成成功后是否清理任务 worktree（默认清理；失败保留）。
+    cleanup_worktree_after_success: bool = True
+    # 集成前是否额外打一个备份分支 chp/integration-backup-<timestamp>（默认打，回滚双保险）。
+    create_backup_branch: bool = True
+    # 冲突解决策略。
+    conflict: IntegrationConflictConfig = Field(default_factory=IntegrationConflictConfig)
+
+    def model_post_init(self, __context: Any) -> None:
+        # 模板必须包含 {timestamp}，否则多次集成会写进同一个分支、互相覆盖。
+        if "{timestamp}" not in self.target_branch_template:
+            raise ValueError("integration.target_branch_template 必须包含 {timestamp} 占位")
+        if self.conflict.max_attempts < 0:
+            raise ValueError("integration.conflict.max_attempts 不能为负")
+
+
 class SettingConfig(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
@@ -328,6 +376,8 @@ class SettingConfig(BaseModel):
     pi_runtime: PiRuntimeConfig = Field(default_factory=PiRuntimeConfig)
     # Agent 执行容器（Pi 的命令执行与文件读写落在这里）；默认关闭。
     agent_container: AgentContainerConfig = Field(default_factory=AgentContainerConfig)
+    # 本地集成策略（批次 3-C）；默认关闭，开启前需确认仓库与分支策略。
+    integration: IntegrationConfig = Field(default_factory=IntegrationConfig)
     db_path: str = Field(default_factory=_default_db_path)
     workspace_root: str | None = Field(default_factory=_default_workspace_root)
     bind_host: str = "0.0.0.0"  # HTTP 服务绑定地址
