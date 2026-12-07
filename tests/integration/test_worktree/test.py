@@ -18,6 +18,7 @@ from model.dbModel.gtAgentTask import GtAgentTask
 from model.dbModel.gtProject import GtProject
 from model.dbModel.gtRepository import GtRepository
 from model.dbModel.gtTaskWorktree import GtTaskWorktree
+from model.dbModel.gtRepositoryLock import GtRepositoryLock
 from service import projectService, worktreeService
 from tests.base import ServiceTestCase
 
@@ -42,6 +43,8 @@ class TestWorktree(ServiceTestCase):
         await ormService.shutdown()
 
     async def _reset(self) -> None:
+        await GtRepositoryLock.delete().aio_execute()
+        await GtRepositoryLock.delete().aio_execute()
         await GtTaskWorktree.delete().aio_execute()
         await GtAgentTask.delete().aio_execute()
         await GtRepository.delete().aio_execute()
@@ -183,6 +186,7 @@ class TestWorktreeConcurrency(ServiceTestCase):
         """同一任务并发 ensure：锁串行后第二个走复用，不产生第二份目录。"""
         import asyncio
 
+        await GtRepositoryLock.delete().aio_execute()
         await GtTaskWorktree.delete().aio_execute()
         await GtAgentTask.delete().aio_execute()
         await GtRepository.delete().aio_execute()
@@ -215,3 +219,66 @@ class TestWorktreeConcurrency(ServiceTestCase):
         assert first.id == second.id
         records = await GtTaskWorktree.select().where(GtTaskWorktree.task_id == task.id).aio_count()
         assert records == 1
+
+
+class TestTaskDiff(ServiceTestCase):
+    """任务 diff：真实 git 仓库下应只包含任务分支的改动。"""
+
+    @classmethod
+    async def async_setup_class(cls) -> None:
+        await ormService.startup(cls._get_test_db_path())
+
+    @classmethod
+    async def async_teardown_class(cls) -> None:
+        await ormService.shutdown()
+
+    async def test_diff_contains_only_task_changes(self, tmp_path, monkeypatch) -> None:
+        """任务在 worktree 里改文件后，diff 应显示该改动且基线正确。"""
+        await GtRepositoryLock.delete().aio_execute()
+        await GtTaskWorktree.delete().aio_execute()
+        await GtAgentTask.delete().aio_execute()
+        await GtRepository.delete().aio_execute()
+        await GtProject.delete().aio_execute()
+        monkeypatch.setattr(worktreeService, "container_enabled", lambda: False)
+        monkeypatch.setattr(worktreeService, "_worktree_root", lambda: str(tmp_path / "worktrees"))
+
+        root = tmp_path / "p"
+        root.mkdir()
+        project = await projectService.create_project(name="pd", root_path=str(root))
+        repo_dir = os.path.join(str(root), "frontend")
+        os.makedirs(repo_dir)
+        _git(["init", "-q", "-b", "main"], repo_dir)
+        open(os.path.join(repo_dir, "app.txt"), "w", encoding="utf-8").write("v1\n")
+        _git(["add", "."], repo_dir)
+        _git(["commit", "-q", "-m", "init"], repo_dir)
+        repo = await projectService.add_repository(project_id=project.id, name="frontend", path=repo_dir)
+
+        task = GtAgentTask(team_id=1, title="d", assignee_id=1, creator_id=1)
+        await task.aio_save(force_insert=True)
+        await projectService.bind_task(task.id, project_id=project.id, repository_id=repo.id)
+        reloaded = await GtAgentTask.aio_get_or_none(GtAgentTask.id == task.id)
+        assert reloaded is not None
+
+        record = await worktreeService.ensure_for_task(reloaded)
+        assert record is not None
+        # 在 worktree 里改文件并提交
+        with open(os.path.join(record.path, "app.txt"), "w", encoding="utf-8") as f:
+            f.write("v2\n")
+        _git(["add", "."], record.path)
+        _git(["commit", "-q", "-m", "change"], record.path)
+
+        result = await worktreeService.task_diff(reloaded)
+        assert result["branch"] == f"chp/task-{task.id}"
+        assert "app.txt" in result["stat"]
+        assert "+v2" in result["diff"]
+
+    async def test_diff_requires_bound_repository(self, tmp_path, monkeypatch) -> None:
+        """未绑定仓库的任务不能生成 diff，错误码明确。"""
+        await GtRepositoryLock.delete().aio_execute()
+        await GtTaskWorktree.delete().aio_execute()
+        await GtAgentTask.delete().aio_execute()
+        task = GtAgentTask(team_id=1, title="x", assignee_id=1, creator_id=1)
+        await task.aio_save(force_insert=True)
+        with pytest.raises(TogoException) as err:
+            await worktreeService.task_diff(task)
+        assert err.value.error_code == worktreeService.ERROR_WORKTREE_NO_REPOSITORY

@@ -102,6 +102,7 @@ application = tornado.web.Application([
     (r"/projects/(\d+).json",                       projectController.ProjectDetailHandler),
     (r"/tasks/(\d+)/binding.json",                   projectController.TaskBindingHandler),
     (r"/tasks/(\d+)/worktree.json",                  taskController.TaskWorktreeHandler),
+    (r"/tasks/(\d+)/diff.json",                      taskController.TaskDiffHandler),
     (r"/runs/list.json",                            runDiagnosticsController.RunListHandler),
     (r"/runs/([^/]+)/events.json",                  runDiagnosticsController.RunEventsHandler),
     (r"/runs/([^/]+).json",                         runDiagnosticsController.RunDetailHandler),

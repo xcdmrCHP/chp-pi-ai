@@ -81,3 +81,14 @@ class TaskWorktreeHandler(BaseHandler):
         )
         removed = await worktreeService.remove_for_task(task)
         self.return_success(removed=removed)
+
+
+class TaskDiffHandler(BaseHandler):
+    """GET /tasks/<task_id>/diff.json - 任务分支相对集成基线的 diff（审查用）。"""
+
+    async def get(self, task_id_str: str) -> None:
+        task = await gtAgentTaskManager.get_task(int(task_id_str))
+        assertUtil.assertNotNull(
+            task, error_message=f"Task ID '{task_id_str}' not found", error_code="task_not_found",
+        )
+        self.return_success(diff=await worktreeService.task_diff(task))

@@ -10,7 +10,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import logging
 import os
 import shutil
@@ -22,6 +21,7 @@ from model.dbModel.gtAgentTask import GtAgentTask
 from model.dbModel.gtProject import GtProject
 from model.dbModel.gtRepository import GtRepository
 from model.dbModel.gtTaskWorktree import GtTaskWorktree
+from service import repositoryLockService
 from util import configUtil, gitUtil, workspaceUtil
 
 logger = logging.getLogger(__name__)
@@ -40,24 +40,6 @@ _TERMINAL_TASK_STATUSES = frozenset({TaskStatus.DONE, TaskStatus.CANCELLED})
 
 #: worktree 分支前缀。带任务号保证唯一，不占用用户常用分支名。
 _BRANCH_PREFIX = "chp/task-"
-
-
-# 仓库级互斥锁：同一仓库的 worktree 创建/删除串行化。
-#
-# 单实例部署（本产品定位）下进程内锁足够；git 自身虽会对对象库加锁，但
-# `worktree add/remove` 并发时仍可能读到中间状态（如 prune 与 add 交错）。
-# 跨进程/多实例的仓库锁要等集成批次（真正合并到同一目标分支时才有必要），
-# 届时需要数据库锁或文件锁，不能把这里的进程内锁当成跨进程保证。
-_repo_locks: dict[int, asyncio.Lock] = {}
-
-
-def _repo_lock(repository_id: int) -> asyncio.Lock:
-    """取某仓库的互斥锁，惰性创建；锁对象按仓库常驻，避免并发时各自新建。"""
-    lock = _repo_locks.get(repository_id)
-    if lock is None:
-        lock = asyncio.Lock()
-        _repo_locks[repository_id] = lock
-    return lock
 
 
 def container_enabled() -> bool:
@@ -170,8 +152,8 @@ async def ensure_for_task(task: GtAgentTask) -> GtTaskWorktree | None:
         raise TogoException(
             f"仓库所属项目不存在: repository={repo.id}", ERROR_WORKTREE_PATH_INVALID,
         )
-    # 同仓库的创建/重建串行：避免 prune 与 add 交错、或两个任务同时读不到记录。
-    async with _repo_lock(repo.id):
+    # 同仓库的创建/重建串行：数据库锁负责跨进程，进程内锁在 hold 内部再兜一层。
+    async with repositoryLockService.hold(repo.id):
         existing = await gtTaskWorktreeManager.get_for_task_repo(task.id, repo.id)
         if existing is not None and existing.status == WorktreeStatus.ACTIVE and os.path.isdir(existing.path):
             # 复用：分支与路径都已确定，重复创建会产生第二份可能分叉的改动。
@@ -228,7 +210,7 @@ async def remove_for_task(task: GtAgentTask) -> int:
             continue
         repo = await gtRepositoryManager.get_repository(record.repository_id)
         # 与创建互斥：删除与创建并发时，避免一边 prune 一边 add。
-        async with _repo_lock(record.repository_id):
+        async with repositoryLockService.hold(record.repository_id):
             if repo is not None:
                 try:
                     await gitUtil.run_git(["worktree", "remove", "--force", record.path], cwd=repo.path)
@@ -242,6 +224,48 @@ async def remove_for_task(task: GtAgentTask) -> int:
         await gtTaskWorktreeManager.set_status(record.id, WorktreeStatus.REMOVED)
         removed += 1
     return removed
+
+
+#: 单次 diff 返回的最大字符数。超过就截断并置 truncated，避免把整仓大改动塞进响应。
+_MAX_DIFF_CHARS = 200_000
+
+
+async def task_diff(task: GtAgentTask) -> dict:
+    """返回任务分支相对集成基线的 diff（只读，供审查）。
+
+    基准取仓库 default_branch（或当前 HEAD），范围是 `base...branch`：三点语法只比较
+    分支自基点以来的改动，不会把基点之后目标分支上的其它提交混进来。
+    """
+    if task.repository_id is None:
+        raise TogoException(
+            f"任务未绑定仓库，无法生成 diff: task={task.id}", ERROR_WORKTREE_NO_REPOSITORY,
+        )
+    record = await gtTaskWorktreeManager.get_for_task_repo(task.id, task.repository_id)
+    if record is None or record.status != WorktreeStatus.ACTIVE:
+        raise TogoException(
+            f"任务还没有可用 worktree，无法生成 diff: task={task.id}", ERROR_WORKTREE_NO_REPOSITORY,
+        )
+    repo = await gtRepositoryManager.get_repository(record.repository_id)
+    if repo is None:
+        raise TogoException(
+            f"仓库不存在: {record.repository_id}", ERROR_WORKTREE_NO_REPOSITORY,
+        )
+    base = await _base_ref(repo)
+    rng = f"{base}...{record.branch}"
+    stat = await gitUtil.run_git(["diff", "--stat", rng], cwd=repo.path)
+    diff = await gitUtil.run_git(["diff", rng], cwd=repo.path)
+    truncated = len(diff) > _MAX_DIFF_CHARS
+    if truncated:
+        diff = diff[:_MAX_DIFF_CHARS]
+    return {
+        "task_id": task.id,
+        "repository_id": repo.id,
+        "base": base,
+        "branch": record.branch,
+        "stat": stat,
+        "diff": diff,
+        "truncated": truncated,
+    }
 
 
 async def list_for_task(task_id: int) -> list[dict]:
