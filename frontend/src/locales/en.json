@@ -1067,5 +1067,43 @@
     "tokenError": "Invalid token, please try again",
     "confirm": "Confirm",
     "verifying": "Verifying..."
+  },
+  "projects": {
+    "entry": "Projects",
+    "listTitle": "Projects",
+    "createTitle": "New project",
+    "name": "Project name",
+    "rootPath": "Root directory",
+    "description": "Description (optional)",
+    "create": "Create",
+    "refresh": "Refresh",
+    "empty": "No projects yet",
+    "selectHint": "Select a project to view repositories",
+    "repositories": "Repositories",
+    "repoName": "Repository name",
+    "repoPath": "Repository path",
+    "repoBranch": "Integration base branch (optional)",
+    "addRepository": "Add repository",
+    "removeRepository": "Remove",
+    "noRepositories": "No repository registered for this project",
+    "deleteProject": "Delete project",
+    "deleteConfirm": "Delete this project? It will be refused while tasks still bind it.",
+    "created": "Project created",
+    "repoAdded": "Repository added",
+    "repoRemoved": "Repository removed",
+    "projectDeleted": "Project deleted",
+    "createFailed": "Create failed",
+    "repoFailed": "Repository operation failed",
+    "hint": "The project root is a plain directory; repositories must live inside it and be git repos. A task bound to a repository runs in its own git worktree.",
+    "binding": {
+      "title": "Project and repository",
+      "project": "Project",
+      "repository": "Repository",
+      "none": "Not bound",
+      "save": "Save binding",
+      "saved": "Binding updated",
+      "failed": "Binding failed",
+      "hint": "Once a repository is bound, this task runs in its own worktree and leaves your checkout untouched."
+    }
   }
 }

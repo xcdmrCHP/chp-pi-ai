@@ -289,8 +289,10 @@ watch(
     }
 
     // 运行诊断路由不依赖团队上下文，不做团队重定向
-    const isDiagnosticsRoute = typeof routeName === 'string' && routeName.startsWith('run-diagnostics');
-    if (!isDiagnosticsRoute && (routeTeamId === null || !findTeamById(routeTeamId))) {
+    // 诊断与项目页都不依赖团队上下文，不做团队重定向
+    const isStandaloneRoute = typeof routeName === 'string'
+      && (routeName.startsWith('run-diagnostics') || routeName === 'projects');
+    if (!isStandaloneRoute && (routeTeamId === null || !findTeamById(routeTeamId))) {
       redirectToTeam(preferredTeamId.value ?? firstTeamId.value);
     }
   },
@@ -439,6 +441,17 @@ onBeforeUnmount(() => {
     <!-- 运行诊断入口：独立路由，不依赖团队上下文 -->
     <button
       type="button"
+      class="diagnostics-entry projects-entry"
+      :title="t('projects.entry')"
+      :aria-label="t('projects.entry')"
+      @click="router.push({ name: 'projects' }).catch(console.error)"
+    >
+      <i class="fa-solid fa-folder-tree" aria-hidden="true"></i>
+      <span>{{ t('projects.entry') }}</span>
+    </button>
+
+    <button
+      type="button"
       class="diagnostics-entry"
       :title="t('diagnostics.entry')"
       :aria-label="t('diagnostics.entry')"
@@ -541,6 +554,11 @@ onBeforeUnmount(() => {
 
 .diagnostics-entry:hover {
   border-color: var(--accent-color, #4c6ef5);
+}
+
+/* 项目入口在诊断按钮右侧，避免两个悬浮按钮重叠 */
+.projects-entry {
+  right: 170px;
 }
 
 .diagnostics-entry i {

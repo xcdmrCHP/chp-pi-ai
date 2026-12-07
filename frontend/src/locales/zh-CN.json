@@ -1067,5 +1067,43 @@
     "tokenError": "Token 无效，请重新输入",
     "confirm": "确定",
     "verifying": "验证中..."
+  },
+  "projects": {
+    "entry": "项目",
+    "listTitle": "项目",
+    "createTitle": "新建项目",
+    "name": "项目名",
+    "rootPath": "根目录",
+    "description": "描述（可选）",
+    "create": "创建",
+    "refresh": "刷新",
+    "empty": "还没有项目",
+    "selectHint": "选择左侧项目查看仓库",
+    "repositories": "代码仓库",
+    "repoName": "仓库名",
+    "repoPath": "仓库目录",
+    "repoBranch": "集成基线分支（可选）",
+    "addRepository": "登记仓库",
+    "removeRepository": "删除",
+    "noRepositories": "该项目还没有登记仓库",
+    "deleteProject": "删除项目",
+    "deleteConfirm": "确定删除该项目？仍有任务绑定时会被拒绝。",
+    "created": "项目已创建",
+    "repoAdded": "仓库已登记",
+    "repoRemoved": "仓库已删除",
+    "projectDeleted": "项目已删除",
+    "createFailed": "创建失败",
+    "repoFailed": "仓库操作失败",
+    "hint": "项目根目录是普通目录；仓库必须位于其中且是 git 仓库。任务绑定仓库后会使用独立的 git worktree 执行。",
+    "binding": {
+      "title": "项目与仓库",
+      "project": "所属项目",
+      "repository": "代码仓库",
+      "none": "未绑定",
+      "save": "保存绑定",
+      "saved": "绑定已更新",
+      "failed": "绑定失败",
+      "hint": "绑定仓库后，该任务会在独立 worktree 中执行，不影响你的工作目录。"
+    }
   }
 }

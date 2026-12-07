@@ -15,6 +15,7 @@ import type { AgentTask, AgentTaskDependencySummary, AgentTaskStatus } from '../
 import { formatBackendDateTime } from '../../utils';
 import AgentTaskEventTimeline from './AgentTaskEventTimeline.vue';
 import TaskEffectPanel from './TaskEffectPanel.vue';
+import TaskBindingSection from './TaskBindingSection.vue';
 import MarkdownContent from '../ui/MarkdownContent.vue';
 
 const props = defineProps<{
@@ -79,6 +80,13 @@ function dependencyLabel(dep: AgentTaskDependencySummary): string {
 /** 依赖行 hover 的完整文本（编号单独渲染，这里补回前缀）。 */
 function dependencyRowTitle(row: { id: number; label: string }): string {
   return `#${row.id} ${row.label}`;
+}
+
+// 绑定变更后重载任务详情：绑定字段来自详情接口，不刷新会显示旧值
+function refreshAfterBinding(): void {
+  if (props.taskId !== null) {
+    loadAll(props.taskId).catch(console.error);
+  }
 }
 
 async function loadAll(id: number): Promise<void> {
@@ -329,6 +337,14 @@ function requestClose(): void {
         <div v-if="detailError" class="task-detail-modal__hint">{{ detailError }}</div>
 
         <!-- 任务效果账本：状态流转的跨运行身份与 UNKNOWN 人工核查 -->
+        <!-- 项目与仓库绑定：绑定后任务使用独立 worktree 执行 -->
+        <TaskBindingSection
+          :task-id="taskId"
+          :project-id="(detail ?? task)?.project_id ?? null"
+          :repository-id="(detail ?? task)?.repository_id ?? null"
+          @changed="refreshAfterBinding"
+        />
+
         <TaskEffectPanel :task-id="taskId" />
 
         <AgentTaskEventTimeline

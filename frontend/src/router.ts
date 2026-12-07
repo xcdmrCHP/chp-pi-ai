@@ -3,6 +3,7 @@ import ConsolePage from './pages/ConsolePage.vue';
 import SettingsPage from './pages/SettingsPage.vue';
 import RunDiagnosticsPage from './pages/RunDiagnosticsPage.vue';
 import RunDetailPage from './pages/RunDetailPage.vue';
+import ProjectPage from './pages/ProjectPage.vue';
 
 const router = createRouter({
   // Tauri 自定义协议下非入口路径刷新不可靠，统一使用 hash 路由
@@ -43,6 +44,13 @@ const router = createRouter({
       path: '/diagnostics/runs/:runId',
       name: 'run-diagnostics-detail',
       component: RunDetailPage,
+    },
+    {
+      // 项目页：不依赖团队上下文，团队重定向 watch 已对 run-diagnostics* 以外路由保持原行为，
+      // 这里用独立前缀 /projects，同样不需要选团队。
+      path: '/projects',
+      name: 'projects',
+      component: ProjectPage,
     },
   ],
 });

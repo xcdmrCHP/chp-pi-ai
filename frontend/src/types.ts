@@ -212,6 +212,9 @@ export interface AgentTask {
   parent_id: number | null;
   depends_on: number[];
   room_id: number | null;
+  /** 绑定的项目与仓库（迁移 0027）；null 表示未绑定。 */
+  project_id?: number | null;
+  repository_id?: number | null;
   created_at: string | null;
   updated_at: string | null;
   /** 以下字段仅详情接口返回，列表接口不带，故可选。 */
