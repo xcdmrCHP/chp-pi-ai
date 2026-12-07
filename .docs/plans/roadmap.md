@@ -23,7 +23,7 @@
 | 诊断 | `a25e0546` 安全分页查询；已接 HTTP 查询接口、WS 显式订阅与补读、Vue「运行诊断」页与待核查人工核查表单 | 采集完整性摘要尚未持久化，`completeness_status` 仍恒为 `unknown`；生产压测下的订阅/队列配额未验证 |
 | 所有权与失败安全 | 租约认领/续期/实时校验、按代次条件结算；认领与待核查闸门在账本不可读时失败闭合 | 目标环境的故障注入演练（DB 抖动、接管、慢续期）与压测 |
 | Session 恢复 | Node 选择、Python 镜像，普通轮次 Agent 级、任务 Agent×Task 复用 | DB 权威恢复尚未做；当前单实例索引与 JSONL 一起保全，验证索引/文件缺失场景。房间级隔离另按阶段迁移 |
-| 项目开发 | 现有 Agent 组织、层级任务、依赖和事件 | Project/Repository、任务级 Worktree、审查与本地集成尚未实现 |
+| 项目开发 | 已有 Project/Repository 元数据与任务绑定（迁移 0027）；无 Worktree、无 git 操作、不改执行目录 | 任务级 Worktree、仓库锁、审查、本地集成仍未实现 |
 | 决策与知识 | 现有消息、Agent 私有 memory 与文件 Skills | 版本化计划、结构化单人决策、项目 Document/Knowledge；不能把私有 memory/Skills 当作 Experience Store |
 | 模型成本 | Pi 配置和部分活动信息 | 模型选择与实际用量快照、项目/任务/Agent/模型成本归因、预算暂停 |
 
@@ -35,7 +35,7 @@
 |------|----------|----------|
 | 1 | 运行诊断 HTTP/WS/Vue 与单人可操作核查（已实现，待目标环境验收） | 沿用单实例访问控制；可查看已提交事件、正确终态与未知完整性，断线补齐；用户可完成核查而无需第二账号 |
 | 2 | 任务效果身份与所有权可靠性（已实现，待故障演练） | 已接 `status_version` 契约、效果认领/阻断/核查与所有权校验；剩余是目标环境故障验证 |
-| 3 | Project/Repository、Worktree、审查与本地集成 | 真实两个仓库与双 Worker，保护用户脏工作区，集成失败或 PARTIAL 保留可恢复证据 |
+| 3 | Project/Repository、Worktree、审查与本地集成（3-A 元数据与绑定已实现；Worktree/审查/集成未做） | 真实两个仓库与双 Worker，保护用户脏工作区，集成失败或 PARTIAL 保留可恢复证据 |
 | 4 | 单人计划/决策、文档知识版本、模型/成本/预算 | 计划可修改追溯，审批只恢复受影响任务，知识版本不丢，预算耗尽暂停 |
 | 5 | 端到端、恢复与发布验收 | 4 Agent 负载、浏览器/Node/Python 故障、安装升级、备份恢复及真实需求到本地集成全部通过 |
 
@@ -395,7 +395,7 @@
 
 ### V29: Pi Runtime 接入与平台化（规划中）
 
-> 状态（按 fd66af4b 校正）：**Pi 执行与运行账本已实现**，Project/Repository、Worktree、结构化决策/知识与本地集成仍未实现。V29 是研发里程碑，不等于本路线图开头定义的产品 V1。
+> 状态（按当前基线校正）：**Pi 执行与运行账本已实现**；Project/Repository 元数据与任务绑定已建（批次 3-A），Worktree、审查、本地集成、结构化决策/知识仍未实现。V29 是研发里程碑，不等于本路线图开头定义的产品 V1。
 > 设计文档 [2026-11-16-pi-runtime-integration](../design/2026-11-16-pi-runtime-integration/step1_product.md)、
 > [执行契约](../design/2026-11-16-pi-runtime-integration/step4_contract.md)、
 > [SPIKE 结论](../note/decisions/pi-runtime-adoption.md)。
@@ -463,6 +463,10 @@
 ---
 
 ## 相关文档
+
+### 当前产品 V1 批次（3-A）
+- [项目与仓库元数据：产品范围](../design/2026-12-01-project-repository/step1_product.md)
+- [项目与仓库元数据：技术设计](../design/2026-12-01-project-repository/step2_technical.md)
 
 ### V1
 - [产品文档](../design/2026-03-05-dual-agent-single-room/step1_product.md)

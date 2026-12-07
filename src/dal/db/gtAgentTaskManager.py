@@ -248,3 +248,44 @@ async def update_task(task: GtAgentTask, fields: list) -> GtAgentTask:
         fields = list(fields) + [GtAgentTask.updated_at]
     await task.aio_save(only=fields)
     return task
+
+
+async def set_task_binding(
+    task_id: int,
+    *,
+    project_id: int | None,
+    repository_id: int | None,
+) -> None:
+    """更新任务的项目/仓库绑定（迁移 0027）。
+
+    只改这两列与 `updated_at`，不触碰状态与事件：
+    绑定不是状态流转，写事件会推进任务状态版本，破坏任务效果的身份判定。
+    """
+    await (
+        GtAgentTask
+        .update(
+            project_id=project_id,
+            repository_id=repository_id,
+            updated_at=datetime.datetime.now(),
+        )
+        .where(GtAgentTask.id == task_id)
+        .aio_execute()
+    )
+
+
+async def count_tasks_by_binding(
+    *,
+    project_id: int | None = None,
+    repository_id: int | None = None,
+) -> int:
+    """统计绑定到指定项目或仓库的任务数。
+
+    删除项目/仓库前调用：有绑定就拒绝删除，避免任务指向已不存在的记录。
+    只按非空条件过滤，两个都给时取交集。
+    """
+    query = GtAgentTask.select()
+    if project_id is not None:
+        query = query.where(GtAgentTask.project_id == project_id)
+    if repository_id is not None:
+        query = query.where(GtAgentTask.repository_id == repository_id)
+    return int(await query.aio_count())

@@ -21,6 +21,10 @@ class GtAgentTask(DbModelBase):
     parent_id:    int | None     = peewee.IntegerField(null=True)
     depends_on:   list[int]      = JsonField(default=list)   # 依赖的 task_id 列表
     room_id:      int | None     = peewee.IntegerField(null=True)
+    # 任务绑定的项目与仓库（迁移 0027）。二者均可空：为空时沿用现有 Agent
+    # 工作目录，不进入 Worktree 分配；非空为后续按任务开 Worktree 提供依据。
+    project_id:    int | None    = peewee.IntegerField(null=True)
+    repository_id: int | None    = peewee.IntegerField(null=True)
 
     class Meta:
         table_name = "agent_tasks"

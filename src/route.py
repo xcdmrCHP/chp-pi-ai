@@ -4,7 +4,7 @@ import os
 import tornado.web
 
 import appPaths
-from controller import roleTemplateController, agentController, roomController, wsController, teamController, deptController, configController, activityController, settingController, systemController, initController, superviseController, thirdPartyController, taskController, piInternalToolsController, reconciliationController, runDiagnosticsController, taskEffectController
+from controller import roleTemplateController, agentController, roomController, wsController, teamController, deptController, configController, activityController, settingController, systemController, initController, superviseController, thirdPartyController, taskController, piInternalToolsController, reconciliationController, runDiagnosticsController, taskEffectController, projectController
 
 _FRONTEND_DIST = os.path.join(appPaths.ASSETS_DIR, "frontend")
 
@@ -92,6 +92,15 @@ application = tornado.web.Application([
     (r"/tasks/(\d+)/effects.json",                  taskEffectController.TaskEffectsHandler),
     (r"/task_effects/(\d+)/resolution.json",        taskEffectController.EffectResolutionHandler),
     (r"/schedule_jobs/(\d+)/reconciliation.json",   reconciliationController.ReconciliationResolutionHandler),
+    # 项目与仓库：仓库详情路由必须写在项目详情之前，否则 /projects/1/repositories/2.json 会被
+    # 项目详情正则吞掉（先匹配到的先注册）。任务绑定挂在 task 资源下，用 PUT 表达覆盖语义。
+    (r"/projects/list.json",                        projectController.ProjectListHandler),
+    (r"/projects/create.json",                      projectController.ProjectCreateHandler),
+    (r"/projects/(\d+)/repositories/list.json",      projectController.RepositoryListHandler),
+    (r"/projects/(\d+)/repositories/create.json",    projectController.RepositoryCreateHandler),
+    (r"/projects/(\d+)/repositories/(\d+).json",     projectController.RepositoryDetailHandler),
+    (r"/projects/(\d+).json",                       projectController.ProjectDetailHandler),
+    (r"/tasks/(\d+)/binding.json",                   projectController.TaskBindingHandler),
     (r"/runs/list.json",                            runDiagnosticsController.RunListHandler),
     (r"/runs/([^/]+)/events.json",                  runDiagnosticsController.RunEventsHandler),
     (r"/runs/([^/]+).json",                         runDiagnosticsController.RunDetailHandler),

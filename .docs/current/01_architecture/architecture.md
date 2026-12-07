@@ -290,6 +290,11 @@ AppConfig
 | GET | `/tasks/{id}.json` | 协作任务详情（含依赖摘要与时间线首屏） |
 | GET | `/tasks/{id}/events.json` | 任务事件时间线（游标分页） |
 | GET | `/tasks/{id}/effects.json` | 任务效果账本（跨 Run 状态流转身份） |
+| PUT | `/tasks/{id}/binding.json` | 设置或清除任务的项目/仓库绑定（不写状态事件） |
+| GET/POST | `/projects/list.json`、`/projects/create.json` | 项目列表（含仓库数量）与创建 |
+| GET/PUT/DELETE | `/projects/{id}.json` | 项目详情、更新、删除（有绑定任务时拒绝删除） |
+| GET/POST | `/projects/{id}/repositories/list.json`、`/create.json` | 项目下仓库列表与登记 |
+| PUT/DELETE | `/projects/{id}/repositories/{repo_id}.json` | 仓库更新与删除（被任务引用时拒绝） |
 | POST | `/task_effects/{id}/resolution.json` | 对 UNKNOWN 效果写出人工核查结论 |
 | POST | `/schedule_jobs/{id}/reconciliation.json` | 人工解除 Run/job 待核查（两种语义） |
 | GET | `/runs/list.json` | 运行列表（按 id 倒序，有界分页，支持 team/agent/job 过滤） |
@@ -353,10 +358,13 @@ AppConfig
 | `GtToolInvocation` | tool_invocations | 工具调用回执（同一 Run 内幂等） |
 | `GtTaskEffect` | task_effects | 任务状态流转的跨 Run 业务身份与核查结论 |
 | `GtRunEvent` | run_events | 运行事件流（按 run_id + seq 唯一） |
+| `GtProject` | projects | 项目（工作台入口，root_path 为普通目录） |
+| `GtRepository` | repositories | 项目下的 Git 仓库（(project_id, name) 唯一） |
 
 所有模型基于 Peewee ORM，数据库为 SQLite（`STORAGE_ROOT/data/data.db`，开发模式即
 `dev_storage_root/data/data.db`）。表结构以 `assets/migrate/` 的迁移为准，当前最新为
-`0026_task_effect_identity.sql`。
+`0027_projects_and_repositories.sql`。迁移 0027 还给 `teams` 与 `agent_tasks` 各加了可空的
+`project_id`（任务另有 `repository_id`），为空即未归属，行为与升级前一致。
 
 ---
 
