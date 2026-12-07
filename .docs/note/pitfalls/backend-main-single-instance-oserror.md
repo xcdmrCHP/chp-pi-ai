@@ -1,6 +1,6 @@
 # 单实例 PID 检查把 `OSError` 当「可启动」会放过第二个实例
 
-> 状态：current（已存在的缺陷，待修；记录于 2026-12-01）
+> 状态：current（已修复，保留作教训；记录于 2026-12-01，修复于同一日期）
 
 ## 症状
 
@@ -66,6 +66,9 @@ except OSError:
 
 ## 适用条件与状态
 
-- 该改动已随 `0ad372b0` 进入仓库，当前 `src/backend_main.py:91` 仍是放宽版。
-- 计划文档 `.docs/plans/backlog/20261201_local_test_env_gaps_plan.md` §10 已把它列为「不在本计划范围、应单独处理」。
-- 修正属于产品行为变化（影响单实例保护），需单独批准后提交，不与测试基建混在一起。
+- 该缺陷随 `0ad372b0` 的异常放宽引入；现已按上面「正确做法」修正 `src/backend_main.py` 的
+  `_check_single_instance`：`PermissionError` 单独拒绝，其余 `OSError` 仍视为可启动。
+- 回归用例见 `tests/lifecycle/backend/test_backend_main_single_instance.py`，覆盖
+  「进程不存在 / 存在 / 无权限 / win32 OSError / 缺 PID 文件 / PID 非法」六种分支。
+- 记录保留的原因：这不是一次性 bug，而是「合并异常类型时把语义相反的情况混在一起」这一类
+  错误，后续改任何按异常判定的平台兼容代码都可能重犯。

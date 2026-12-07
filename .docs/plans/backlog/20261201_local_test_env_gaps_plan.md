@@ -530,6 +530,6 @@ for p in ['../other-agent/secret.txt','a/../../b','src/main.py']:
 
 ## 10. 不在本计划范围内
 
-- `src/backend_main.py` 的 `except (..., OSError)` 放宽（已随 `0ad372b0` 进入仓库）。它在 Windows 上修好了误报，但 POSIX 上 `PermissionError` 也是 `OSError` 子类，会被当成「可启动」而放过第二个实例。**已记录到 [pitfalls/backend-main-single-instance-oserror.md](../../note/pitfalls/backend-main-single-instance-oserror.md)**，修正属产品行为变化，需单独批准后提交。
+- `src/backend_main.py` 的 `except (..., OSError)` 放宽（已随 `0ad372b0` 进入仓库）。它在 Windows 上修好了误报，但 POSIX 上 `PermissionError` 也是 `OSError` 子类，会被当成「可启动」而放过第二个实例。**已记录到 [pitfalls/backend-main-single-instance-oserror.md](../../note/pitfalls/backend-main-single-instance-oserror.md)**，并已按平台分拆异常修正（`PermissionError` 拒绝、其余 `OSError` 放行），回归用例见 `tests/lifecycle/backend/test_backend_main_single_instance.py`。
 - 产品 V1 第 3/4/5 批的任何功能实现。
 - 多账号、RBAC、人类团队管理（不在产品范围内）。

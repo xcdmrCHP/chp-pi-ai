@@ -81,15 +81,33 @@ def _check_single_instance(ignore_pid: bool = False) -> None:
     if ignore_pid or appPaths.IS_DESKTOP_MODE or os.environ.get("TEAMAGENT_ENV") == "test":
         return
     os.makedirs(_RUN_DIR, exist_ok=True)
-    # 读取已有 PID，检查进程是否存活
+    # 读取已有 PID：文件缺失或内容非法都表示没有可信的运行实例记录，直接放行。
     try:
         with open(_PID_FILE) as f:
             pid = int(f.read().strip())
-        os.kill(pid, 0)  # 进程存活则抛 OSError
-        print(f"后端已在运行（PID {pid}），拒绝启动第二个实例。", file=sys.stderr)
+    except (FileNotFoundError, ValueError):
+        return
+
+    # 探测该 PID 是否仍存活。三种结果的语义相反，必须分开处理：
+    # 1. 进程不存在（POSIX 抛 ProcessLookupError，win32 抛 WinError 87 的 OSError）→ 可启动；
+    # 2. 进程存在且属于当前用户（os.kill 正常返回）→ 已有一个实例，拒绝；
+    # 3. 进程存在但无权探测（PermissionError）→ 仍然是「进程存在」，必须拒绝。
+    # 早期把 3 与 1 一起归入 OSError 放行，导致 PID 属于其它用户时会放出第二个实例。
+    try:
+        os.kill(pid, 0)
+    except PermissionError:
+        print(
+            f"后端已在运行（PID {pid}，当前用户无权探测），拒绝启动第二个实例。",
+            file=sys.stderr,
+        )
         sys.exit(1)
-    except (FileNotFoundError, ValueError, OSError):
-        pass  # 文件不存在、内容非法、进程不存在（Windows 为 WinError 87 的 OSError），均视为可启动
+    except OSError:
+        # 进程不存在，或平台差异（如 win32 的 WinError 87），均可启动。
+        return
+
+    # os.kill 未抛异常：进程确实在运行。
+    print(f"后端已在运行（PID {pid}），拒绝启动第二个实例。", file=sys.stderr)
+    sys.exit(1)
 
 
 def _write_pid(ignore_pid: bool = False) -> None:
