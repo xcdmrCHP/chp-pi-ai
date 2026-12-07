@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 import shutil
@@ -39,6 +40,24 @@ _TERMINAL_TASK_STATUSES = frozenset({TaskStatus.DONE, TaskStatus.CANCELLED})
 
 #: worktree 分支前缀。带任务号保证唯一，不占用用户常用分支名。
 _BRANCH_PREFIX = "chp/task-"
+
+
+# 仓库级互斥锁：同一仓库的 worktree 创建/删除串行化。
+#
+# 单实例部署（本产品定位）下进程内锁足够；git 自身虽会对对象库加锁，但
+# `worktree add/remove` 并发时仍可能读到中间状态（如 prune 与 add 交错）。
+# 跨进程/多实例的仓库锁要等集成批次（真正合并到同一目标分支时才有必要），
+# 届时需要数据库锁或文件锁，不能把这里的进程内锁当成跨进程保证。
+_repo_locks: dict[int, asyncio.Lock] = {}
+
+
+def _repo_lock(repository_id: int) -> asyncio.Lock:
+    """取某仓库的互斥锁，惰性创建；锁对象按仓库常驻，避免并发时各自新建。"""
+    lock = _repo_locks.get(repository_id)
+    if lock is None:
+        lock = asyncio.Lock()
+        _repo_locks[repository_id] = lock
+    return lock
 
 
 def _container_enabled() -> bool:
@@ -153,21 +172,23 @@ async def ensure_for_task(task: GtAgentTask) -> GtTaskWorktree | None:
             ERROR_WORKTREE_CONTAINER_UNSUPPORTED,
         )
 
-    existing = await gtTaskWorktreeManager.get_for_task_repo(task.id, repo.id)
-    if existing is not None and existing.status == WorktreeStatus.ACTIVE and os.path.isdir(existing.path):
-        # 复用：分支与路径都已确定，重复创建会产生第二份可能分叉的改动。
-        return existing
-    if existing is not None:
-        # 目录丢失或状态非 ACTIVE：清掉旧记录后重建，避免唯一键冲突。
-        await gtTaskWorktreeManager.delete_record(existing.id)
+    # 同仓库的创建/重建串行：避免 prune 与 add 交错、或两个任务同时读不到记录。
+    async with _repo_lock(repo.id):
+        existing = await gtTaskWorktreeManager.get_for_task_repo(task.id, repo.id)
+        if existing is not None and existing.status == WorktreeStatus.ACTIVE and os.path.isdir(existing.path):
+            # 复用：分支与路径都已确定，重复创建会产生第二份可能分叉的改动。
+            return existing
+        if existing is not None:
+            # 目录丢失或状态非 ACTIVE：清掉旧记录后重建，避免唯一键冲突。
+            await gtTaskWorktreeManager.delete_record(existing.id)
 
-    path = _build_worktree_path(project, repo, task.id)
-    branch = _build_branch(task.id)
-    await _create_worktree(repo, path, branch)
-    record = await gtTaskWorktreeManager.create(
-        task_id=task.id, project_id=project.id, repository_id=repo.id,
-        path=path, branch=branch,
-    )
+        path = _build_worktree_path(project, repo, task.id)
+        branch = _build_branch(task.id)
+        await _create_worktree(repo, path, branch)
+        record = await gtTaskWorktreeManager.create(
+            task_id=task.id, project_id=project.id, repository_id=repo.id,
+            path=path, branch=branch,
+        )
     logger.info("任务 worktree 已创建: task=%s repo=%s path=%s", task.id, repo.id, path)
     return record
 
@@ -208,16 +229,18 @@ async def remove_for_task(task: GtAgentTask) -> int:
         if record.status != WorktreeStatus.ACTIVE:
             continue
         repo = await gtRepositoryManager.get_repository(record.repository_id)
-        if repo is not None:
-            try:
-                await gitUtil.run_git(["worktree", "remove", "--force", record.path], cwd=repo.path)
-            except Exception as exc:
-                # git 已不认这个 worktree（目录被手删/仓库搬走）时，目录仍要清理，
-                # 只记录告警而不阻断，否则用户会卡在"删不掉"的状态。
-                logger.warning("git worktree remove 失败，继续清理目录: %s", exc)
+        # 与创建互斥：删除与创建并发时，避免一边 prune 一边 add。
+        async with _repo_lock(record.repository_id):
+            if repo is not None:
+                try:
+                    await gitUtil.run_git(["worktree", "remove", "--force", record.path], cwd=repo.path)
+                except Exception as exc:
+                    # git 已不认这个 worktree（目录被手删/仓库搬走）时，目录仍要清理，
+                    # 只记录告警而不阻断，否则用户会卡在"删不掉"的状态。
+                    logger.warning("git worktree remove 失败，继续清理目录: %s", exc)
+                    shutil.rmtree(record.path, ignore_errors=True)
+            else:
                 shutil.rmtree(record.path, ignore_errors=True)
-        else:
-            shutil.rmtree(record.path, ignore_errors=True)
         await gtTaskWorktreeManager.set_status(record.id, WorktreeStatus.REMOVED)
         removed += 1
     return removed

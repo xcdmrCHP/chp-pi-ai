@@ -167,3 +167,52 @@ class TestWorktree(ServiceTestCase):
             "Job", (), {"job_type": ScheduleJobType.ROOM_MESSAGE, "task_data": {"room_id": 1}},
         )()
         assert await worktreeService.resolve_cwd_for_job(room_job) is None
+
+
+class TestWorktreeConcurrency(ServiceTestCase):
+    """同仓库并发创建只应产生一个 worktree（仓库级互斥锁）。"""
+
+    @classmethod
+    async def async_setup_class(cls) -> None:
+        await ormService.startup(cls._get_test_db_path())
+
+    @classmethod
+    async def async_teardown_class(cls) -> None:
+        await ormService.shutdown()
+
+    async def test_concurrent_ensure_creates_one_worktree(self, tmp_path, monkeypatch) -> None:
+        """同一任务并发 ensure：锁串行后第二个走复用，不产生第二份目录。"""
+        import asyncio
+
+        await GtTaskWorktree.delete().aio_execute()
+        await GtAgentTask.delete().aio_execute()
+        await GtRepository.delete().aio_execute()
+        await GtProject.delete().aio_execute()
+        monkeypatch.setattr(worktreeService, "_container_enabled", lambda: False)
+        monkeypatch.setattr(worktreeService, "_worktree_root", lambda: str(tmp_path / "worktrees"))
+
+        root = tmp_path / "proj"
+        root.mkdir()
+        project = await projectService.create_project(name="pc", root_path=str(root))
+        repo_dir = os.path.join(str(root), "frontend")
+        os.makedirs(repo_dir)
+        _git(["init", "-q", "-b", "main"], repo_dir)
+        open(os.path.join(repo_dir, "a.txt"), "w", encoding="utf-8").write("x")
+        _git(["add", "."], repo_dir)
+        _git(["commit", "-q", "-m", "init"], repo_dir)
+        repo = await projectService.add_repository(project_id=project.id, name="frontend", path=repo_dir)
+
+        task = GtAgentTask(team_id=1, title="c", assignee_id=1, creator_id=1)
+        await task.aio_save(force_insert=True)
+        await projectService.bind_task(task.id, project_id=project.id, repository_id=repo.id)
+        reloaded = await GtAgentTask.aio_get_or_none(GtAgentTask.id == task.id)
+        assert reloaded is not None
+
+        first, second = await asyncio.gather(
+            worktreeService.ensure_for_task(reloaded),
+            worktreeService.ensure_for_task(reloaded),
+        )
+        assert first is not None and second is not None
+        assert first.id == second.id
+        records = await GtTaskWorktree.select().where(GtTaskWorktree.task_id == task.id).aio_count()
+        assert records == 1
