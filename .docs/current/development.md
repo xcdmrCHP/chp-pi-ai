@@ -116,6 +116,9 @@ python3 tauri/scripts/build_desktop.py [--arch arm64|x86_64] [--action ...]
 - 运行账本表（迁移 0023/0024，0025 补效果状态索引，0026 补效果业务身份列）：`pi_sessions`、
   `agent_run_leases`、`task_runs`、`task_attempts`、`tool_invocations`、`task_effects`、`run_events`。
   其中 `task_effects` 由 `update_task` 的真实状态流转写入；`task_attempts` 仍无业务写入方。
+- 项目与交付相关表（迁移 0027–0031）：`projects`、`repositories`、`task_worktrees`、
+  `repository_locks`、`integration_batches`/`integration_items`、`documents`/`document_versions`。
+  本地集成由 `setting.integration` 控制（默认关闭，冲突不自动解决）。
 - 本版本只有 `pi` 一个驱动；存量 Agent 由迁移 `0022` 归一。传历史驱动名（native / tsp / claude_sdk）
   会在创建驱动时直接报错。
 - 运行诊断：`/runs/list.json`、`/runs/<run_id>.json`、`/runs/<run_id>/events.json` 是只读白名单接口

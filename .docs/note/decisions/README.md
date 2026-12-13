@@ -28,5 +28,6 @@
 | [pi-runtime-adoption.md](./pi-runtime-adoption.md) | Pi Runtime 接入决策：SPIKE 结论、真实验收暴露的三个缺陷、当前限制 | current |
 | [ledger-wiring.md](./ledger-wiring.md) | 运行账本接线取舍：闸门位置、事件确认顺序、失败闭合、解除语义、任务效果身份 | current |
 | [single-developer-product-scope.md](./single-developer-product-scope.md) | 单人程序员产品边界与诊断访问纠偏 | current |
+| [review-integration-boundaries.md](./review-integration-boundaries.md) | 审查与集成边界：独立 worktree 合并、回滚只动集成分支、操作者审批仅限 REVIEWING | current |
 
 相关：当前 Driver 实现的说明见 `../../current/04_agent/driver_architecture.md`。

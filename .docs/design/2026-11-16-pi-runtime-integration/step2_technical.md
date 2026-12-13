@@ -17,7 +17,7 @@
 | §1 | 所有权划分 | 已按此实现（Python 管业务，Node 管对话与工具循环） |
 | §2 | 进程与目录结构 | 部分：`pi-runtime/` 与 `piDriver.py` 已存在；`resources/` 尚未创建 |
 | §3 | 内部协议 | 部分：sessions / runs / events / abort / steer / tools.schema / tools.execute 已实现；`task_id`、`model_snapshot` 等字段未加 |
-| §4 | 早期平台化数据库蓝图 | 保留作设计参考。实际 DDL 以迁移为准，当前最新为 `0026_task_effect_identity.sql` |
+| §4 | 早期平台化数据库蓝图 | 保留作设计参考。实际 DDL 以迁移为准，当前最新为 `0031_documents.sql` |
 | §5 | 状态机 | 部分：Pi Run 状态已接入业务账本，完整业务 Attempt、Approval 和 Integration 尚未实现 |
 | §6 | Workspace 与 Git | **未实现** |
 | §7 | Model Pool 与资源装配 | **未实现**（模型只支持 models.json 的单 provider 引用） |
@@ -54,7 +54,7 @@ repository/
 ├── src/                       # Python 控制层（现有代码沿用）
 │   └── service/agentService/driver/piDriver.py    # 新增：Pi 执行适配层
 ├── frontend/                  # 现有 Vue 3 Web
-├── assets/migrate/            # 当前最新为 0026_task_effect_identity.sql，后续从未占用编号开始
+├── assets/migrate/            # 当前最新为 0031_documents.sql，后续从未占用编号开始
 ├── pi-runtime/                # 新增：Node TypeScript 服务
 │   ├── src/server.ts
 │   ├── src/sessions/sessionRegistry.ts
@@ -124,7 +124,7 @@ repository/
 | `integration_items` | `batch_id`, `repository_id`, `old_target_commit`, `new_target_commit`, `state`, `evidence_json` |
 
 以上字段属于早期平台化蓝图。现有 DDL 以实际迁移为准，当前最新为
-`assets/migrate/0026_task_effect_identity.sql`。后续迁移必须从未占用的编号开始，
+`assets/migrate/0031_documents.sql`。后续迁移必须从未占用的编号开始，
 先兼容旧数据再加强约束，**已发布版本的迁移内容不可修改**。P0.5 的落地状态见 §11。
 
 ## 5. 状态机
