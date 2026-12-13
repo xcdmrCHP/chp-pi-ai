@@ -6,6 +6,7 @@
  * Worktree 由后端在任务执行时创建，本页只提示其存在。
  */
 import { onMounted, ref } from 'vue';
+import ProjectDocumentsPanel from '../components/project/ProjectDocumentsPanel.vue';
 import { useI18n } from 'vue-i18n';
 import {
   listIntegrationBatches,
@@ -271,6 +272,8 @@ onMounted(() => {
               </button>
             </li>
           </ul>
+
+          <ProjectDocumentsPanel :project-id="selected.id" />
 
           <section class="projects-page__batches">
             <h3>{{ t('projects.integration.title') }}</h3>

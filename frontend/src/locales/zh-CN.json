@@ -1135,5 +1135,21 @@
     "failed": "操作失败",
     "integrationDone": "集成完成：{status}",
     "integrationFailed": "集成失败"
+  },
+  "documents": {
+    "title": "项目文档",
+    "hint": "版本只增不改：每次保存都会产生新版本，历史版本可回看，删除文档会连带删除全部版本。",
+    "empty": "还没有文档",
+    "createTitle": "新建文档",
+    "docTitle": "标题",
+    "content": "正文",
+    "create": "创建",
+    "delete": "删除",
+    "versions": "版本",
+    "note": "本次修改说明",
+    "saveVersion": "保存为新版本",
+    "created": "文档已创建",
+    "saved": "已保存新版本",
+    "failed": "操作失败"
   }
 }

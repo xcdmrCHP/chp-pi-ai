@@ -4,7 +4,7 @@ import os
 import tornado.web
 
 import appPaths
-from controller import roleTemplateController, agentController, roomController, wsController, teamController, deptController, configController, activityController, settingController, systemController, initController, superviseController, thirdPartyController, taskController, piInternalToolsController, reconciliationController, runDiagnosticsController, taskEffectController, projectController, integrationController
+from controller import roleTemplateController, agentController, roomController, wsController, teamController, deptController, configController, activityController, settingController, systemController, initController, superviseController, thirdPartyController, taskController, piInternalToolsController, reconciliationController, runDiagnosticsController, taskEffectController, projectController, integrationController, documentController
 
 _FRONTEND_DIST = os.path.join(appPaths.ASSETS_DIR, "frontend")
 
@@ -110,6 +110,11 @@ application = tornado.web.Application([
     (r"/integration/batches/(\d+).json",              integrationController.IntegrationBatchDetailHandler),
     (r"/integration/batches/(\d+)/rollback.json",     integrationController.IntegrationRollbackHandler),
     (r"/projects/(\d+)/integration/batches.json",     integrationController.IntegrationBatchListHandler),
+    # 项目文档知识：版本只增不改，读取可指定 version 查历史快照。
+    (r"/projects/(\d+)/documents.json",               documentController.DocumentListHandler),
+    (r"/projects/(\d+)/documents/create.json",        documentController.DocumentCreateHandler),
+    (r"/documents/(\d+).json",                        documentController.DocumentDetailHandler),
+    (r"/documents/(\d+)/versions/create.json",        documentController.DocumentVersionCreateHandler),
     (r"/runs/list.json",                            runDiagnosticsController.RunListHandler),
     (r"/runs/([^/]+)/events.json",                  runDiagnosticsController.RunEventsHandler),
     (r"/runs/([^/]+).json",                         runDiagnosticsController.RunDetailHandler),

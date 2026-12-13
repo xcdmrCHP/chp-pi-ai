@@ -1135,5 +1135,21 @@
     "failed": "Operation failed",
     "integrationDone": "Integration finished: {status}",
     "integrationFailed": "Integration failed"
+  },
+  "documents": {
+    "title": "Project documents",
+    "hint": "Versions are append-only: each save creates a new version, history stays readable, and deleting a document removes all versions.",
+    "empty": "No documents yet",
+    "createTitle": "New document",
+    "docTitle": "Title",
+    "content": "Content",
+    "create": "Create",
+    "delete": "Delete",
+    "versions": "Version",
+    "note": "Change note",
+    "saveVersion": "Save as new version",
+    "created": "Document created",
+    "saved": "New version saved",
+    "failed": "Operation failed"
   }
 }

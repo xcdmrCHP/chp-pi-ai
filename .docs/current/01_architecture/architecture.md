@@ -302,6 +302,9 @@ AppConfig
 | GET | `/integration/batches/{id}.json` | 集成批次详情（含逐仓库条目） |
 | POST | `/integration/batches/{id}/rollback.json` | 回滚批次（只重置集成分支到 baseline） |
 | GET | `/projects/{id}/integration/batches.json` | 项目最近的集成批次 |
+| GET/POST | `/projects/{id}/documents.json`、`/documents/create.json` | 项目文档列表与新建（同时产生第 1 版） |
+| GET/DELETE | `/documents/{id}.json` | 文档详情（`?version=N` 读历史版本）与删除 |
+| POST | `/documents/{id}/versions/create.json` | 保存为新版本（不覆盖历史） |
 | POST | `/task_effects/{id}/resolution.json` | 对 UNKNOWN 效果写出人工核查结论 |
 | POST | `/schedule_jobs/{id}/reconciliation.json` | 人工解除 Run/job 待核查（两种语义） |
 | GET | `/runs/list.json` | 运行列表（按 id 倒序，有界分页，支持 team/agent/job 过滤） |
@@ -370,12 +373,13 @@ AppConfig
 | `GtTaskWorktree` | task_worktrees | 任务级 Worktree 记录（(task_id, repository_id) 唯一） |
 | `GtRepositoryLock` | repository_locks | 仓库级跨进程租约锁（repository_id 主键，到期可接管） |
 | `GtIntegrationBatch` / `GtIntegrationItem` | integration_batches / integration_items | 本地集成批次与逐仓库条目（baseline 为回滚锚点） |
+| `GtDocument` / `GtDocumentVersion` | documents / document_versions | 项目文档与不可变版本快照（版本号文档内递增） |
 
 所有模型基于 Peewee ORM，数据库为 SQLite（`STORAGE_ROOT/data/data.db`，开发模式即
 `dev_storage_root/data/data.db`）。表结构以 `assets/migrate/` 的迁移为准，当前最新为
-`0030_integration_batches.sql`。迁移 0027 给 `teams` 与 `agent_tasks` 加了可空的 `project_id`
-（任务另有 `repository_id`）；0028 建 `task_worktrees`；0029 建 `repository_locks`；0030 建
-`integration_batches` 与 `integration_items`（本地集成与回滚锚点）。
+`0031_documents.sql`。迁移 0027 给 `teams` 与 `agent_tasks` 加了可空的 `project_id`；0028 建
+`task_worktrees`；0029 建 `repository_locks`；0030 建集成分批；0031 建 `documents` 与
+`document_versions`（项目文档知识，版本只增不改）。
 
 ---
 
