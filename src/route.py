@@ -4,7 +4,7 @@ import os
 import tornado.web
 
 import appPaths
-from controller import roleTemplateController, agentController, roomController, wsController, teamController, deptController, configController, activityController, settingController, systemController, initController, superviseController, thirdPartyController, taskController, piInternalToolsController, reconciliationController, runDiagnosticsController, taskEffectController, projectController
+from controller import roleTemplateController, agentController, roomController, wsController, teamController, deptController, configController, activityController, settingController, systemController, initController, superviseController, thirdPartyController, taskController, piInternalToolsController, reconciliationController, runDiagnosticsController, taskEffectController, projectController, integrationController
 
 _FRONTEND_DIST = os.path.join(appPaths.ASSETS_DIR, "frontend")
 
@@ -103,6 +103,11 @@ application = tornado.web.Application([
     (r"/tasks/(\d+)/binding.json",                   projectController.TaskBindingHandler),
     (r"/tasks/(\d+)/worktree.json",                  taskController.TaskWorktreeHandler),
     (r"/tasks/(\d+)/diff.json",                      taskController.TaskDiffHandler),
+    # 集成批次：创建/详情/回滚挂在 integration 前缀，列表挂在项目下便于按项目翻页。
+    (r"/integration/batches/create.json",             integrationController.IntegrationCreateHandler),
+    (r"/integration/batches/(\d+).json",              integrationController.IntegrationBatchDetailHandler),
+    (r"/integration/batches/(\d+)/rollback.json",     integrationController.IntegrationRollbackHandler),
+    (r"/projects/(\d+)/integration/batches.json",     integrationController.IntegrationBatchListHandler),
     (r"/runs/list.json",                            runDiagnosticsController.RunListHandler),
     (r"/runs/([^/]+)/events.json",                  runDiagnosticsController.RunEventsHandler),
     (r"/runs/([^/]+).json",                         runDiagnosticsController.RunDetailHandler),

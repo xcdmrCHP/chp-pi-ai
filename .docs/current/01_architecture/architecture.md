@@ -297,6 +297,10 @@ AppConfig
 | PUT/DELETE | `/projects/{id}/repositories/{repo_id}.json` | 仓库更新与删除（被任务引用时拒绝） |
 | GET/DELETE | `/tasks/{id}/worktree.json` | 查看任务 worktree；仅终态任务可清理 |
 | GET | `/tasks/{id}/diff.json` | 任务分支相对集成基线的 diff（审查用，只读） |
+| POST | `/integration/batches/create.json` | 执行本地集成（单任务或批次；需 `integration.enabled`） |
+| GET | `/integration/batches/{id}.json` | 集成批次详情（含逐仓库条目） |
+| POST | `/integration/batches/{id}/rollback.json` | 回滚批次（只重置集成分支到 baseline） |
+| GET | `/projects/{id}/integration/batches.json` | 项目最近的集成批次 |
 | POST | `/task_effects/{id}/resolution.json` | 对 UNKNOWN 效果写出人工核查结论 |
 | POST | `/schedule_jobs/{id}/reconciliation.json` | 人工解除 Run/job 待核查（两种语义） |
 | GET | `/runs/list.json` | 运行列表（按 id 倒序，有界分页，支持 team/agent/job 过滤） |
@@ -364,12 +368,13 @@ AppConfig
 | `GtRepository` | repositories | 项目下的 Git 仓库（(project_id, name) 唯一） |
 | `GtTaskWorktree` | task_worktrees | 任务级 Worktree 记录（(task_id, repository_id) 唯一） |
 | `GtRepositoryLock` | repository_locks | 仓库级跨进程租约锁（repository_id 主键，到期可接管） |
+| `GtIntegrationBatch` / `GtIntegrationItem` | integration_batches / integration_items | 本地集成批次与逐仓库条目（baseline 为回滚锚点） |
 
 所有模型基于 Peewee ORM，数据库为 SQLite（`STORAGE_ROOT/data/data.db`，开发模式即
 `dev_storage_root/data/data.db`）。表结构以 `assets/migrate/` 的迁移为准，当前最新为
-`0029_repository_locks.sql`。迁移 0027 给 `teams` 与 `agent_tasks` 加了可空的 `project_id`
-（任务另有 `repository_id`）；迁移 0028 建 `task_worktrees`；迁移 0029 建 `repository_locks`
-（仓库级租约锁，Worktree 创建与后续集成共用）。
+`0030_integration_batches.sql`。迁移 0027 给 `teams` 与 `agent_tasks` 加了可空的 `project_id`
+（任务另有 `repository_id`）；0028 建 `task_worktrees`；0029 建 `repository_locks`；0030 建
+`integration_batches` 与 `integration_items`（本地集成与回滚锚点）。
 
 ---
 

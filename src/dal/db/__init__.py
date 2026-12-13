@@ -23,6 +23,7 @@ from . import gtProjectManager
 from . import gtRepositoryManager
 from . import gtTaskWorktreeManager
 from . import gtRepositoryLockManager
+from . import gtIntegrationManager
 
 __all__ = [
     "gtAgentActivityManager",
@@ -48,4 +49,5 @@ __all__ = [
     "gtRepositoryManager",
     "gtTaskWorktreeManager",
     "gtRepositoryLockManager",
+    "gtIntegrationManager",
 ]
