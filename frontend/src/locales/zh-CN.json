@@ -1104,6 +1104,36 @@
       "saved": "绑定已更新",
       "failed": "绑定失败",
       "hint": "绑定仓库后，该任务会在独立 worktree 中执行，不影响你的工作目录。"
+    },
+    "integration": {
+      "title": "集成批次",
+      "hint": "展示本项目的本地集成记录。回滚只把集成分支退回集成前的 baseline，不动任务分支与你的主分支。",
+      "empty": "还没有集成批次",
+      "target": "目标分支",
+      "rollback": "回滚",
+      "rolledBack": "已回滚",
+      "failed": "操作失败",
+      "items": "条目",
+      "disabledHint": "集成默认关闭；需在设置中开启 integration.enabled 才能创建批次。"
     }
+  },
+  "review": {
+    "title": "审查与集成",
+    "hint": "审批只对「待审查」任务开放：通过→完成，打回→进行中。集成会把已通过的任务合并到本地集成分支（默认关闭，需在设置中开启）。",
+    "loadDiff": "加载变更",
+    "diffFailed": "读取变更失败（任务可能未绑定仓库或没有 worktree）",
+    "truncated": "变更过大，已截断显示",
+    "note": "说明（可选）",
+    "notePlaceholder": "审批意见或集成备注",
+    "approve": "审查通过",
+    "reject": "打回重做",
+    "integrate": "集成此任务",
+    "onlyReviewing": "只有待审查任务可以审批",
+    "integrationNeedsDone": "只有已完成任务可以集成，且需绑定项目",
+    "approved": "已通过审查",
+    "rejected": "已打回",
+    "failed": "操作失败",
+    "integrationDone": "集成完成：{status}",
+    "integrationFailed": "集成失败"
   }
 }

@@ -14,6 +14,8 @@ from constants import (
     ERROR_TASK_EFFECT_LEDGER_UNAVAILABLE,
     ERROR_TASK_EFFECT_UNKNOWN,
     ERROR_TASK_STATUS_VERSION_CONFLICT,
+    ERROR_TASK_NOT_FOUND,
+    ERROR_TASK_NOT_IN_REVIEW,
     ERROR_TASK_STATUS_VERSION_REQUIRED,
     EVENT_CONTENT_MAX_CHARS,
     EVENT_TRUNCATED_SUFFIX,
@@ -915,6 +917,67 @@ async def update_task(
         "task": model_to_dict(updated, recurse=False),
         "status_version": new_status_version,
         "message": f"任务状态已更新：{old_status.value} → {target.value}",
+    }
+
+
+async def operator_review(
+    team_id: int,
+    task_id: int,
+    *,
+    approve: bool,
+    note: str = "",
+    caller_id: int = SpecialAgent.OPERATOR.value,
+) -> dict:
+    """人类操作者在 Web 上对 REVIEWING 任务做「通过 / 打回」。
+
+    **权限边界刻意收窄**：只允许 REVIEWING 的两种走向
+    （通过 → DONE；打回 → IN_PROGRESS），不允许任意流转。否则 Web 操作者身份就绕过了
+    任务状态机与执行人/验收人的权限划分。单人产品里"唯一使用者即审批者"成立，
+    但这条豁免仅限审查动作。
+
+    与工具路径共用 `_transition_with_event`：状态、事件与任务效果在同一事务，
+    仍然受 UNKNOWN 阻断与效果身份约束。
+    """
+    task = await gtAgentTaskManager.get_task(task_id)
+    if task is None:
+        return {"success": False, "message": f"任务不存在：task_id={task_id}", "error_code": ERROR_TASK_NOT_FOUND}
+    if task.team_id != team_id:
+        return {"success": False, "message": "任务不属于当前团队", "error_code": ERROR_TASK_NOT_FOUND}
+    if task.status != TaskStatus.REVIEWING:
+        # 只有待审查状态可审批；其它状态请走对应流程，避免借审批越权改状态。
+        return {
+            "success": False,
+            "message": f"任务不在待审查状态，无法审批：{task.status.value}",
+            "error_code": ERROR_TASK_NOT_IN_REVIEW,
+        }
+
+    target = TaskStatus.DONE if approve else TaskStatus.IN_PROGRESS
+    updated = await _transition_with_event(
+        team_id,
+        task,
+        actor_id=caller_id,
+        from_status=TaskStatus.REVIEWING,
+        to_status=target,
+        content=note,
+    )
+    logger.info("审查结论：task_id=%s 操作者=%s → %s", task_id, caller_id, target.value)
+
+    from service import messageBus as _mb
+    from constants import MessageBusTopic as _MBT
+    _mb.publish(_MBT.TASK_CHANGED, task=updated, old_status=TaskStatus.REVIEWING.value)
+
+    if approve:
+        # 与工具路径一致：通过后推进依赖，事务外触发，失败不影响本次审批。
+        try:
+            await auto_progress_dependents(team_id, task_id)
+        except Exception:
+            logger.exception(f"依赖自动推进失败（不影响审批）：task_id={task_id}")
+
+    return {
+        "success": True,
+        "action": "approved" if approve else "rejected",
+        "status": target.value,
+        "task_id": task_id,
     }
 
 

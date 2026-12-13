@@ -6,6 +6,8 @@
 100 字符截断是面向 Agent 的摘要口径（Agent 可用 `get_task_event` 取全文），
 而 UI 时间线需要完整原文，且必须与 `TASK_EVENT_APPENDED` 推送内容保持一致。
 """
+from pydantic import BaseModel
+
 from controller.baseController import BaseHandler
 from dal.db import gtAgentTaskManager
 from service import taskService, worktreeService
@@ -92,3 +94,26 @@ class TaskDiffHandler(BaseHandler):
             task, error_message=f"Task ID '{task_id_str}' not found", error_code="task_not_found",
         )
         self.return_success(diff=await worktreeService.task_diff(task))
+
+
+class TaskReviewRequest(BaseModel):
+    """审查结论：approve=True 通过（→DONE），False 打回（→IN_PROGRESS）。"""
+
+    approve: bool
+    note: str = ""
+
+
+class TaskReviewHandler(BaseHandler):
+    """POST /tasks/<task_id>/review.json - 人类操作者审批 REVIEWING 任务。"""
+
+    async def post(self, task_id_str: str) -> None:
+        task_id = int(task_id_str)
+        task = await gtAgentTaskManager.get_task(task_id)
+        assertUtil.assertNotNull(
+            task, error_message=f"Task ID '{task_id}' not found", error_code="task_not_found",
+        )
+        request = self.parse_request(TaskReviewRequest)
+        result = await taskService.operator_review(
+            task.team_id, task_id, approve=request.approve, note=request.note,
+        )
+        self.return_json(result)

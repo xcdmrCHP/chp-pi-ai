@@ -298,6 +298,7 @@ AppConfig
 | GET/DELETE | `/tasks/{id}/worktree.json` | 查看任务 worktree；仅终态任务可清理 |
 | GET | `/tasks/{id}/diff.json` | 任务分支相对集成基线的 diff（审查用，只读） |
 | POST | `/integration/batches/create.json` | 执行本地集成（单任务或批次；需 `integration.enabled`） |
+| POST | `/tasks/{id}/review.json` | 人类操作者审批 REVIEWING 任务（通过→DONE，打回→IN_PROGRESS） |
 | GET | `/integration/batches/{id}.json` | 集成批次详情（含逐仓库条目） |
 | POST | `/integration/batches/{id}/rollback.json` | 回滚批次（只重置集成分支到 baseline） |
 | GET | `/projects/{id}/integration/batches.json` | 项目最近的集成批次 |

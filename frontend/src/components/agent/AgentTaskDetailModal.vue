@@ -16,6 +16,7 @@ import { formatBackendDateTime } from '../../utils';
 import AgentTaskEventTimeline from './AgentTaskEventTimeline.vue';
 import TaskEffectPanel from './TaskEffectPanel.vue';
 import TaskBindingSection from './TaskBindingSection.vue';
+import TaskReviewSection from './TaskReviewSection.vue';
 import MarkdownContent from '../ui/MarkdownContent.vue';
 
 const props = defineProps<{
@@ -337,6 +338,14 @@ function requestClose(): void {
         <div v-if="detailError" class="task-detail-modal__hint">{{ detailError }}</div>
 
         <!-- 任务效果账本：状态流转的跨运行身份与 UNKNOWN 人工核查 -->
+        <!-- 审查与集成：查看 diff、审批、单任务集成 -->
+        <TaskReviewSection
+          :task-id="taskId"
+          :status="(detail ?? task)?.status ?? null"
+          :project-id="(detail ?? task)?.project_id ?? null"
+          @changed="refreshAfterBinding"
+        />
+
         <!-- 项目与仓库绑定：绑定后任务使用独立 worktree 执行 -->
         <TaskBindingSection
           :task-id="taskId"

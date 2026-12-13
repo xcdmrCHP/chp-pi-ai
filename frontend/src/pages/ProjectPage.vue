@@ -8,6 +8,11 @@
 import { onMounted, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
 import {
+  listIntegrationBatches,
+  rollbackIntegrationBatch,
+  type IntegrationBatch,
+} from '../api/reviewIntegration';
+import {
   createProject,
   createRepository,
   deleteProject,
@@ -23,6 +28,8 @@ const { t } = useI18n();
 const projects = ref<Project[]>([]);
 const selected = ref<Project | null>(null);
 const repositories = ref<Repository[]>([]);
+// 集成批次：展示历史与回滚入口；创建集成在任务详情里做（需要具体任务）
+const batches = ref<IntegrationBatch[]>([]);
 const loading = ref(false);
 const busy = ref(false);
 const feedback = ref('');
@@ -58,10 +65,35 @@ async function loadProjects(): Promise<void> {
   }
 }
 
-// 选中项目并加载其仓库
+// 选中项目并加载其仓库与集成批次
 async function selectProject(project: Project): Promise<void> {
   selected.value = project;
-  await loadRepositories(project.id);
+  await Promise.all([loadRepositories(project.id), loadBatches(project.id)]);
+}
+
+// 加载集成批次列表
+async function loadBatches(projectId: number): Promise<void> {
+  try {
+    batches.value = await listIntegrationBatches(projectId);
+  } catch (error) {
+    report(error, t('projects.integration.failed'));
+  }
+}
+
+// 回滚某批次：只重置集成分支，随后重载列表
+async function rollbackBatch(batch: IntegrationBatch): Promise<void> {
+  busy.value = true;
+  try {
+    await rollbackIntegrationBatch(batch.id, 'rolled back from web');
+    feedback.value = t('projects.integration.rolledBack');
+    if (selected.value) {
+      await loadBatches(selected.value.id);
+    }
+  } catch (error) {
+    report(error, t('projects.integration.failed'));
+  } finally {
+    busy.value = false;
+  }
 }
 
 // 加载仓库列表
@@ -112,6 +144,7 @@ async function removeProject(project: Project): Promise<void> {
     if (selected.value?.id === project.id) {
       selected.value = null;
       repositories.value = [];
+      batches.value = [];
     }
     feedback.value = t('projects.projectDeleted');
     await loadProjects();
@@ -238,6 +271,32 @@ onMounted(() => {
               </button>
             </li>
           </ul>
+
+          <section class="projects-page__batches">
+            <h3>{{ t('projects.integration.title') }}</h3>
+            <p class="projects-page__muted">{{ t('projects.integration.hint') }}</p>
+            <div v-if="batches.length === 0" class="projects-page__muted">
+              {{ t('projects.integration.empty') }}
+            </div>
+            <ul v-else class="projects-page__repos">
+              <li v-for="batch in batches" :key="batch.id" class="projects-page__repo">
+                <div>
+                  <strong>#{{ batch.id }} {{ batch.status }}</strong>
+                  <span class="projects-page__muted">{{ t('projects.integration.target') }}: {{ batch.target_branch }}</span>
+                  <span class="projects-page__muted">{{ t('projects.integration.items') }}: {{ batch.items?.length ?? 0 }}</span>
+                </div>
+                <button
+                  type="button"
+                  class="ghost-button"
+                  :disabled="busy || batch.status === 'ROLLED_BACK'"
+                  @click="rollbackBatch(batch)"
+                >
+                  {{ t('projects.integration.rollback') }}
+                </button>
+              </li>
+            </ul>
+            <p class="projects-page__muted">{{ t('projects.integration.disabledHint') }}</p>
+          </section>
 
           <form class="projects-page__form" @submit.prevent="submitRepository">
             <h3>{{ t('projects.addRepository') }}</h3>

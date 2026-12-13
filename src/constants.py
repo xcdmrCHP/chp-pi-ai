@@ -450,6 +450,10 @@ ERROR_TASK_EFFECT_CONFLICT = "task_effect_conflict"
 ERROR_TASK_EFFECT_UNKNOWN = "task_effect_unknown"
 # 效果账本不可读：无法判断是否已有副作用，按阻断处理。
 ERROR_TASK_EFFECT_LEDGER_UNAVAILABLE = "task_effect_ledger_unavailable"
+# 人类操作者在 Web 上审批时，任务必须处于待审查状态；其它状态不允许借审批改状态。
+ERROR_TASK_NOT_IN_REVIEW = "task_not_in_review"
+# 任务不存在（HTTP 层与审批共用）。
+ERROR_TASK_NOT_FOUND = "task_not_found"
 
 
 class EffectStatus(EnhanceEnum):

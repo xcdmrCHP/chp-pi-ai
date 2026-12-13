@@ -1104,6 +1104,36 @@
       "saved": "Binding updated",
       "failed": "Binding failed",
       "hint": "Once a repository is bound, this task runs in its own worktree and leaves your checkout untouched."
+    },
+    "integration": {
+      "title": "Integration batches",
+      "hint": "Local integration runs for this project. Rollback only resets the integration branch to its pre-integration baseline; task branches and your main branch are untouched.",
+      "empty": "No integration batches yet",
+      "target": "Target branch",
+      "rollback": "Roll back",
+      "rolledBack": "Rolled back",
+      "failed": "Operation failed",
+      "items": "Items",
+      "disabledHint": "Integration is off by default; enable integration.enabled in settings to create batches."
     }
+  },
+  "review": {
+    "title": "Review and integration",
+    "hint": "Approval is only available for tasks under review: approve moves to done, reject returns to in progress. Integration merges approved tasks into a local integration branch (off by default; enable it in settings).",
+    "loadDiff": "Load changes",
+    "diffFailed": "Failed to load changes (task may have no repository or worktree)",
+    "truncated": "Diff is too large and was truncated",
+    "note": "Note (optional)",
+    "notePlaceholder": "Review comment or integration note",
+    "approve": "Approve",
+    "reject": "Request changes",
+    "integrate": "Integrate this task",
+    "onlyReviewing": "Only tasks under review can be approved",
+    "integrationNeedsDone": "Only done tasks bound to a project can be integrated",
+    "approved": "Approved",
+    "rejected": "Changes requested",
+    "failed": "Operation failed",
+    "integrationDone": "Integration finished: {status}",
+    "integrationFailed": "Integration failed"
   }
 }

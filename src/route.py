@@ -103,6 +103,8 @@ application = tornado.web.Application([
     (r"/tasks/(\d+)/binding.json",                   projectController.TaskBindingHandler),
     (r"/tasks/(\d+)/worktree.json",                  taskController.TaskWorktreeHandler),
     (r"/tasks/(\d+)/diff.json",                      taskController.TaskDiffHandler),
+    # 人类操作者审批：只允许 REVIEWING 的通过/打回，避免借 Web 操作者身份改任意状态。
+    (r"/tasks/(\d+)/review.json",                    taskController.TaskReviewHandler),
     # 集成批次：创建/详情/回滚挂在 integration 前缀，列表挂在项目下便于按项目翻页。
     (r"/integration/batches/create.json",             integrationController.IntegrationCreateHandler),
     (r"/integration/batches/(\d+).json",              integrationController.IntegrationBatchDetailHandler),

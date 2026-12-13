@@ -188,3 +188,63 @@ class TestTaskEffects(ServiceTestCase):
         ) is False
         again = await gtTaskEffectManager.get_effect(record.id)
         assert again is not None and again.reconciled_by == "owner"
+
+
+class TestOperatorReview(ServiceTestCase):
+    """人类操作者审批：只限 REVIEWING，且与状态机/效果账本一致。"""
+
+    @classmethod
+    async def async_setup_class(cls) -> None:
+        await ormService.startup(cls._get_test_db_path())
+
+    @classmethod
+    async def async_teardown_class(cls) -> None:
+        await ormService.shutdown()
+
+    async def _reset(self) -> None:
+        await GtTaskEffect.delete().aio_execute()
+        await GtAgentTaskEvent.delete().aio_execute()
+        await GtAgentTask.delete().aio_execute()
+
+    async def _reviewing_task(self) -> GtAgentTask:
+        """建一个处于 REVIEWING、且带验收人的任务。"""
+        task = GtAgentTask(
+            team_id=1, title="r", assignee_id=11, creator_id=11, reviewer_id=12,
+            status=TaskStatus.REVIEWING,
+        )
+        await task.aio_save(force_insert=True)
+        await gtAgentTaskEventManager.append_event(
+            task.id, 11, from_status=TaskStatus.IN_PROGRESS, to_status=TaskStatus.REVIEWING, content="送审",
+        )
+        return task
+
+    async def test_approve_moves_to_done(self) -> None:
+        """通过 → DONE，并留下效果记录。"""
+        await self._reset()
+        task = await self._reviewing_task()
+        result = await taskService.operator_review(1, task.id, approve=True, note="审查通过")
+        assert result["success"] is True and result["status"] == "DONE"
+        reloaded = await gtAgentTaskManager.get_task(task.id)
+        assert reloaded is not None and reloaded.status == TaskStatus.DONE
+        effects = await gtTaskEffectManager.list_for_task(task.id)
+        assert len(effects) == 1 and effects[0].effect_status == EffectStatus.SUCCEEDED
+
+    async def test_reject_returns_to_in_progress(self) -> None:
+        """打回 → IN_PROGRESS。"""
+        await self._reset()
+        task = await self._reviewing_task()
+        result = await taskService.operator_review(1, task.id, approve=False, note="需要修改")
+        assert result["status"] == "IN_PROGRESS"
+        reloaded = await gtAgentTaskManager.get_task(task.id)
+        assert reloaded is not None and reloaded.status == TaskStatus.IN_PROGRESS
+
+    async def test_non_reviewing_task_rejected(self) -> None:
+        """非 REVIEWING 任务不能被审批：防止借操作者身份改任意状态。"""
+        await self._reset()
+        task = GtAgentTask(team_id=1, title="x", assignee_id=11, creator_id=11, status=TaskStatus.IN_PROGRESS)
+        await task.aio_save(force_insert=True)
+        result = await taskService.operator_review(1, task.id, approve=True)
+        assert result["success"] is False
+        assert result["error_code"] == "task_not_in_review"
+        reloaded = await gtAgentTaskManager.get_task(task.id)
+        assert reloaded is not None and reloaded.status == TaskStatus.IN_PROGRESS
